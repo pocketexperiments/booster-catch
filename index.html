@@ -1,0 +1,2329 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Booster Catch</title>
+<!-- numeric.js: ODE integration (Dormand–Prince RK45), linear algebra and
+     optimizers (uncmin) that we can reuse later for trajectory optimization -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/numeric/1.2.6/numeric.min.js"></script>
+<style>
+  :root {
+    --bg: #0b1020; --panel: rgba(12, 18, 34, 0.82); --border: #2a3656;
+    --text: #dbe4ff; --muted: #8492b8; --ok: #4ade80; --bad: #f87171; --warn: #fbbf24; --accent: #60a5fa;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 13px/1.35 ui-monospace, "Cascadia Mono", Consolas, monospace; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  .panel { position: absolute; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 8px; padding: 10px 12px; backdrop-filter: blur(4px); }
+  #hud { top: 12px; left: 12px; min-width: 250px; }
+  #hud .row { display: flex; justify-content: space-between; gap: 16px; }
+  #hud .k { color: var(--muted); }
+  #hud h3, #settings h3 { margin: 0 0 6px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
+  .bar { height: 8px; background: #1c2540; border-radius: 4px; overflow: hidden; margin: 2px 0 6px; position: relative; }
+  .bar > i { position: absolute; top: 0; bottom: 0; background: var(--accent); }
+  .bar > b { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; opacity: .7; }
+  #criteria { margin-top: 6px; display: grid; grid-template-columns: 1fr 1fr; gap: 2px 10px; }
+  .crit::before { content: "●"; margin-right: 5px; }
+  .crit.ok::before { color: var(--ok); } .crit.bad::before { color: var(--bad); }
+  #settings { top: 12px; right: 12px; width: 270px; max-height: calc(100vh - 60px); overflow-y: auto; }
+  #settings label { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 3px 0; }
+  #settings input[type=number] { width: 72px; background: #10182c; color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 2px 4px; font: inherit; }
+  #settings select { background: #10182c; color: var(--text); border: 1px solid var(--border); border-radius: 4px; font: inherit; }
+  #settings details > summary { cursor: pointer; color: var(--accent); }
+  button { background: #1d2a4a; color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 4px 10px; font: inherit; cursor: pointer; }
+  button:hover { background: #26365e; }
+  #help { bottom: 46px; left: 12px; color: var(--muted); max-width: 560px; }
+  #modeBar { position: absolute; left: 0; right: 0; bottom: 0; height: 34px; display: flex; align-items: center;
+    justify-content: center; gap: 12px; font-size: 14px; padding: 0 12px; white-space: nowrap; overflow: hidden; }
+  #modeBar b { font-size: 15px; letter-spacing: .08em; }
+  #modeBar.correct { background: #fbbf24; color: #1a1300; }
+  #modeBar.taken { background: #2563eb; color: #fff; }
+  #modeBar.free { background: #1f2937; color: #cbd5e1; }
+  #modeBar.design { background: #7c3aed; color: #fff; }
+  /* full page width (wide sliders = precise sliders), as little height as possible */
+  #design { left: 12px; right: 12px; bottom: 46px; display: none; padding: 6px 12px; }
+  #design h3 { margin: 0; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: #c4b5fd; }
+  #design .row { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; margin: 2px 0; }
+  #dmMid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; align-items: center; }
+  #dmBottom { flex-wrap: nowrap !important; }
+  #dmBottom button, #dmBottom label { white-space: nowrap; }
+  #design input[type=number] { width: 64px; background: #10182c; color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 2px 4px; font: inherit; }
+  /* fixed grid with fixed-width values: text changing while dragging must not reflow the sliders */
+  #dmSegCtl { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 16px; margin: 2px 0; }
+  /* up to 2 lines, fixed height so its changing text never moves the sliders */
+  #dmSegCtl b { grid-column: 1 / -1; height: 2.7em; overflow: hidden; }
+  #dmSegCtl label { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  #design input[type=range] { flex: 1; min-width: 60px; }
+  /* the panel is bottom-anchored: lines below the sliders keep a fixed height (2 lines) */
+  #design .fixed2 { height: 2.7em; overflow: hidden; margin: 0; }
+  #dmSegCtl .val { width: 10ch; flex: none; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .cp { border-top: 1px solid var(--border); padding: 4px 0; }
+  .cp .line { display: flex; gap: 4px; align-items: center; margin: 2px 0; flex-wrap: wrap; }
+  #settings .cp input[type=number] { width: 48px; }
+  .cp button { padding: 1px 6px; }
+  #tl { width: 100%; height: 144px; display: block; cursor: pointer; background: #0d1426; border-radius: 6px; touch-action: none; }
+  #help b { color: var(--text); font-weight: normal; }
+  #pad { bottom: 46px; right: 12px; display: flex; gap: 14px; align-items: center; }
+  #pad canvas { width: 70px; height: 70px; }
+  #banner { top: 38%; left: 50%; transform: translate(-50%, -50%); text-align: center; display: none; min-width: 340px; }
+  #banner h2 { margin: 0 0 6px; font-size: 26px; }
+  #banner.win h2 { color: var(--ok); } #banner.lose h2 { color: var(--bad); }
+  /* recordings list: docked at the bottom so the paths stay visible above it; the
+     camera keeps the selected path above the list, other panels fade while it is open */
+  #runs { bottom: 46px; left: 50%; transform: translateX(-50%); display: none; min-width: min(520px, calc(100vw - 32px)); max-width: calc(100vw - 32px); max-height: 38vh; overflow: auto; z-index: 2;
+    background: rgba(12, 18, 34, 0.6); }
+  body.listing #hud, body.listing #settings, body.listing #pad { opacity: 0.25; }
+  body.listing #help { display: none; }
+  #runs h3 { margin: 0 0 6px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: #a78bfa; }
+  #runs table { border-collapse: collapse; width: 100%; }
+  #runs td, #runs th { padding: 3px 8px; text-align: left; white-space: nowrap; }
+  #runs th { color: var(--muted); font-weight: normal; }
+  #runs tr.sel td { background: #26365e; }
+  #runs tr.del td { background: #5b1f2a; }
+  #banner b, #runs b { color: var(--text); font-weight: normal; }
+  @media (max-width: 720px) { #settings, #help { display: none; } }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+
+<div id="hud" class="panel">
+  <h3>Telemetry</h3>
+  <div id="telemetry"></div>
+  <div class="k">throttle (cmd ▮ / actual)</div>
+  <div class="bar"><i id="thrBar"></i><b id="thrCmd"></b></div>
+  <div class="k">gimbal (cmd ▮ / actual)</div>
+  <div class="bar"><i id="gimBar"></i><b id="gimCmd"></b></div>
+  <div class="k">propellant</div>
+  <div class="bar"><i id="fuelBar" style="background:var(--warn)"></i></div>
+  <h3 style="margin-top:8px">Catch window</h3>
+  <div id="criteria"></div>
+</div>
+
+<div id="settings" class="panel">
+  <h3>Simulation</h3>
+  <label>Scenario <select id="scenario">
+    <option value="easy">Easy – close, slow</option>
+    <option value="normal" selected>Normal – approach from top right</option>
+    <option value="hard">Hard – fast, tumbling</option>
+  </select></label>
+  <div style="border-left:2px solid #a78bfa; padding-left:8px; margin:4px 0">
+    <div id="modeInfo"></div>
+    <label>Correction ± throttle [%] <input type="number" id="corrThr" value="15" step="5" min="0" max="100"></label>
+    <label>Correction ± gimbal [%] <input type="number" id="corrGim" value="25" step="5" min="0" max="100"></label>
+  </div>
+  <label>Time scale <select id="timeScale">
+    <option>0.25</option><option>0.5</option><option selected>1</option><option>2</option>
+  </select></label>
+  <label>Throttle stick <select id="thrMode">
+    <option value="abs" selected>absolute (center ≈ 50%)</option>
+    <option value="rate">rate (stick moves throttle)</option>
+  </select></label>
+  <label>Invert gimbal <input type="checkbox" id="invGimbal"></label>
+  <label>Engine-off path (free fall) <input type="checkbox" id="showPred" checked></label>
+  <label>Predicted path (thrust held, gimbal 0) <input type="checkbox" id="showCtl" checked></label>
+  <label>Prediction horizon [s] <input type="number" id="predHorizon" value="5" step="1" min="1" max="30"></label>
+  <label>Ghost booster at [s] <input type="number" id="ghostT" value="1" step="0.5" min="0.5" max="10"></label>
+  <label>Flight indicators <input type="checkbox" id="showInd" checked></label>
+  <label>Rumble <input type="checkbox" id="rumble" checked></label>
+  <details>
+    <summary>Vehicle &amp; physics (applied on reset)</summary>
+    <label>Length L [m] <input type="number" data-p="L" step="1"></label>
+    <label>Width W [m] <input type="number" data-p="W" step="0.5"></label>
+    <label>Dry mass [t] <input type="number" data-p="mDryT" step="10"></label>
+    <label>Propellant [t] <input type="number" data-p="mPropT" step="10"></label>
+    <label>Max T/W (at start) <input type="number" data-p="TW" step="0.1"></label>
+    <label>Min throttle <input type="number" data-p="minThr" step="0.05"></label>
+    <label>Isp [s] <input type="number" data-p="Isp" step="10"></label>
+    <label>Gimbal max [°] <input type="number" data-p="gimMaxDeg" step="1"></label>
+    <label>Gimbal rate [°/s] <input type="number" data-p="gimRateDeg" step="5"></label>
+    <label>Throttle lag τ [s] <input type="number" data-p="tauT" step="0.05"></label>
+    <label>Air density [kg/m³] <input type="number" data-p="rho" step="0.1"></label>
+    <label>Cd axial <input type="number" data-p="CdAx" step="0.1"></label>
+    <label>Cd broadside <input type="number" data-p="CdSide" step="0.1"></label>
+    <label>Gravity [m/s²] <input type="number" data-p="g" step="0.1"></label>
+  </details>
+  <details id="cpDetails">
+    <summary id="cpSummary">Checkpoints</summary>
+    <div class="k" style="margin:4px 0">Flown through in order; velocity checked on entry. A catch only counts if all are passed.</div>
+    <div id="cpList"></div>
+    <div style="display:flex; gap:6px; margin-top:4px; flex-wrap:wrap">
+      <button id="cpAdd">+ checkpoint</button>
+      <button id="cpAddSafe" title="slow lateral speed and an unpowered fall that ends ≥ 80 m from the tower">+ safety gate</button>
+    </div>
+  </details>
+  <div style="display:flex; gap:6px; margin-top:8px">
+    <button id="btnReset">Start over (R)</button>
+    <button id="btnPause">Pause (P)</button>
+    <button id="btnCsv">CSV</button>
+  </div>
+  <div style="display:flex; gap:6px; margin-top:6px">
+    <button id="btnRuns">Recordings (L)</button>
+    <button id="btnDesign">Design path (M)</button>
+  </div>
+  <div id="libInfo" class="k" style="margin-top:6px; color:var(--muted)"></div>
+</div>
+
+<div id="help" class="panel">
+  <b>Gamepad:</b> left stick ↕ throttle, click = take over from replay (then engine on/off) · right stick ↔ gimbal, click = restart from the base already taken over ·
+  <b>A</b> restart correcting the base · <b>B</b> save over the base · <b>X</b> save as new entry (both after a catch/crash, or the design in design mode; then correct it) · <b>Y</b> restart free flight · <b>Select</b> recordings · <b>Start</b> pause<br>
+  <b>Keyboard:</b> W/S throttle · A/D gimbal · Space take over / engine · Enter restart correcting · Q restart taken over · F save over base · N save as new · R free flight · L recordings · P pause<br>
+  <b>Replay + correct:</b> the base run is replayed from the same start; sticks only add a small correction.<br>
+  <b>Rewind:</b> after a catch/crash push the right stick → to go back in time (← forward), <b>A</b> restarts from there and keeps that start point; <b>Y</b> clears it.<br>
+  <b>Lines:</b> <span style="color:#22d3ee">cyan</span> = predicted with current thrust, gimbal centred (ticks = body axis each second, ghost at +1 s) · <span style="color:#fbbf24">dashed yellow</span> = engine off<br>
+  Goal: bring the hardpoints (yellow nubs) down onto the tower arms, slow and upright. The body passes between the arms; green marks the ideal spot.
+</div>
+
+<div id="pad" class="panel">
+  <div style="text-align:center"><canvas id="stickL" width="140" height="140"></canvas><div class="k">throttle</div></div>
+  <div style="text-align:center"><canvas id="stickR" width="140" height="140"></canvas><div class="k">gimbal</div></div>
+  <div id="padStatus" style="max-width:150px"></div>
+</div>
+
+<div id="modeBar"></div>
+
+<div id="design" class="panel">
+  <div class="row">
+    <h3>Flight path design</h3>
+    <label>Duration [s] <input type="number" id="dmDur" min="2" max="120" step="any"></label>
+    <label title="number of segments = 2^n; each step up splits every segment in half">Refinement level n
+      <input type="number" id="dmLevel" min="0" max="8" step="1"></label>
+    <span id="dmSegInfo" class="k"></span>
+  </div>
+  <canvas id="tl"></canvas>
+  <div id="dmMid">
+    <div id="dmSegCtl">
+      <b id="dmSegTitle"></b>
+      <label>throttle <input type="range" id="dmThr" min="0" max="1000" step="1"> <span id="dmThrV" class="val"></span></label>
+      <label>gimbal <input type="range" id="dmGim" min="-1000" max="1000" step="1"> <span id="dmGimV" class="val"></span></label>
+    </div>
+    <div>
+      <div id="dmResult" class="fixed2"></div>
+      <div id="optStatus" class="k fixed2"></div>
+    </div>
+  </div>
+  <div class="row" id="dmBottom">
+    <label>Auto search <select id="optMethod">
+      <option value="bidirnewton" selected>bidirectional + Newton</option>
+      <option value="mitmnewton">+ exhaustive meet-in-the-middle restarts (slower)</option>
+      <option value="hybridnewton">bidirectional + polish + Newton</option>
+      <option value="hybrid">bidirectional + forward polish</option>
+      <option value="bidir">bidirectional (meet in the middle)</option>
+      <option value="forward">forward shooting (baseline)</option>
+      <option value="fwdpolish">forward shooting + polish (comparison)</option>
+    </select></label>
+    <label>up to level <input type="number" id="optLevel" min="1" max="7" step="1" value="5"></label>
+    <label title="meet in the middle: how many of the best level-2 pairs are refined and polished">restarts
+      <input type="number" id="optK" min="1" max="10" step="1" value="3"></label>
+    <button id="optRun">Run search</button>
+    <button id="optScan" title="run the search at a range of durations and keep the catch with the least propellant">Scan durations</button>
+    <label title="Newton may also fine-tune the duration (free final time)"><input type="checkbox" id="optFreeT"> free duration</label>
+    <button id="optNewton" title="refine the current design with Newton steps (also hand-made designs)">Newton</button>
+    <span style="flex: 1"></span>
+    <button id="dmFly" title="save the design as a recording and start correcting it">Fly it</button>
+    <button id="dmExit">Exit design (M)</button>
+  </div>
+</div>
+
+<div id="banner" class="panel"><h2 id="bannerTitle"></h2><div id="bannerBody"></div>
+  <div style="margin-top:10px" class="k">
+    <b>A</b>/Enter restart correcting the base · <b>R3</b>/Q restart taken over · <b>B</b>/F save over the base · <b>X</b>/N save as new · <b>Y</b>/R free flight · <b>Select</b>/L recordings</div></div>
+
+<div id="runs" class="panel">
+  <h3>Recorded trajectories</h3>
+  <div id="runsList"></div>
+  <div class="k" style="margin-top:8px">
+    D-pad/↑↓ select · <b>A</b>/Enter activate as replay base · <b>B</b>/Del delete (press twice) · <b>Select</b>/L/Esc close</div>
+</div>
+
+<script>
+'use strict';
+// ============================================================================
+// Model
+//   2D rigid body, uniform mass distribution (rectangle L x W), CoM at the
+//   geometric center. Single gimballed engine at the bottom.
+//   Angles: theta = tilt from vertical, CCW positive. delta = gimbal angle
+//   relative to the body axis, positive rotates thrust CCW.
+//
+//   state y = [x, y, vx, vy, theta, omega, T, delta, m]
+//   input u = [T_cmd (N), delta_cmd (rad)]   (zero-order hold per step)
+//
+//   thrust direction  d = (-sin(theta+delta), cos(theta+delta))
+//   torque about CoM  tau = -(L/2) * T * sin(delta)  (+ aero damping)
+//   inertia           I = m (L^2 + W^2) / 12
+//   actuators         T'     = (T_cmd - T) / tauT
+//                     delta' = clamp((delta_cmd - delta) / tauD, ±rate)
+//   mass flow         m'     = -T / (Isp g0)
+// ============================================================================
+const G0 = 9.80665;
+const DEFAULTS = {
+  L: 70, W: 9, mDryT: 200, mPropT: 100, TW: 2.0, minThr: 0.3, Isp: 330,
+  gimMaxDeg: 15, gimRateDeg: 30, tauT: 0.25, tauD: 0.05,
+  rho: 1.0, CdAx: 0.6, CdSide: 0.6, g: 9.81,
+};
+const P = { ...DEFAULTS };
+
+function derived(p) {
+  const mDry = p.mDryT * 1e3, m0 = mDry + p.mPropT * 1e3;
+  return {
+    mDry, m0,
+    Tmax: p.TW * m0 * p.g,
+    gimMax: p.gimMaxDeg * Math.PI / 180,
+    gimRate: p.gimRateDeg * Math.PI / 180,
+    Aax: Math.PI * p.W * p.W / 4,
+    Aside: p.L * p.W,
+  };
+}
+let D = derived(P);
+
+// Continuous-time dynamics  dy/dt = f(y, u)
+function dynamics(y, u, p = P, d = D) {
+  const [, , vx, vy, th, om, T, dl, m] = y;
+  const fuel = m > d.mDry;
+  const Te = fuel ? Math.max(T, 0) : 0;
+  const s = Math.sin(th), c = Math.cos(th);
+  const I = m * (p.L * p.L + p.W * p.W) / 12;
+
+  // thrust
+  let Fx = -Te * Math.sin(th + dl);
+  let Fy = Te * Math.cos(th + dl) - m * p.g;
+
+  // quadratic drag split into body-axial and broadside components (CoP = CoM)
+  const bx = -s, by = c, nx = c, ny = s;
+  const va = vx * bx + vy * by, vn = vx * nx + vy * ny;
+  const Fa = -0.5 * p.rho * p.CdAx * d.Aax * Math.abs(va) * va;
+  const Fn = -0.5 * p.rho * p.CdSide * d.Aside * Math.abs(vn) * vn;
+  Fx += Fa * bx + Fn * nx;
+  Fy += Fa * by + Fn * ny;
+
+  // torque: gimbal + broadside aerodynamic damping of rotation
+  const tau = -(p.L / 2) * Te * Math.sin(dl)
+            - p.rho * p.CdSide * p.W * Math.pow(p.L, 4) / 64 * om * Math.abs(om);
+
+  const dRate = Math.max(-d.gimRate, Math.min(d.gimRate, (u[1] - dl) / p.tauD));
+  return [vx, vy, Fx / m, Fy / m, om, tau / I,
+          (u[0] - T) / p.tauT, dRate, fuel ? -Te / (p.Isp * G0) : 0];
+}
+
+// Integrator: numeric.dopri (adaptive RK45) when available, else classic RK4
+const HAS_NUMERIC = typeof numeric !== 'undefined' && typeof numeric.dopri === 'function';
+function rk4(y, u, h, f = dynamics) {
+  const add = (a, b, k) => a.map((v, i) => v + k * b[i]);
+  const k1 = f(y, u), k2 = f(add(y, k1, h / 2), u);
+  const k3 = f(add(y, k2, h / 2), u), k4 = f(add(y, k3, h), u);
+  return y.map((v, i) => v + h / 6 * (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i]));
+}
+function integrate(y, u, h) {
+  if (!HAS_NUMERIC) return rk4(y, u, h);
+  const sol = numeric.dopri(0, h, y, (t, yy) => dynamics(yy, u), 1e-6, 500);
+  return sol.y[sol.y.length - 1];
+}
+
+// ============================================================================
+// World geometry
+// ============================================================================
+const TOWER = { x0: -24, x1: 0, h: 150 };
+const ARM = { y: 105, x0: 0, x1: 46, thick: 3 };
+const CATCH = { x: 23, tolX: 4, maxVx: 3, maxVy: 4, maxTh: 5, maxOm: 5 }; // m, m/s, deg, deg/s
+const HARDPOINT_FROM_TOP = 12;
+
+// The initial vx is not taken from here: at every start it is solved so that the
+// unpowered fall ends SAFE_IMPACT m short of the tower (a range-safety default,
+// a booster that never lights its engine must not hit the tower). Easy starts
+// with the engine lit.
+const SCENARIOS = {
+  easy:   { x: 220,  y: 360,  vy: -8,  thDeg: -4,  om: 0,    engine: true },
+  normal: { x: 1250, y: 1250, vy: -30, thDeg: -12, om: 0,    engine: false },
+  hard:   { x: 2300, y: 2100, vy: -60, thDeg: -40, om: 0.06, engine: false },
+};
+const SAFE_IMPACT = 100;            // m from the tower face (x = 0)
+
+// body-frame point -> world
+function toWorld(y, lx, ly) {
+  const c = Math.cos(y[4]), s = Math.sin(y[4]);
+  return [y[0] + c * lx - s * ly, y[1] + s * lx + c * ly];
+}
+function hullPoints(y) {
+  const pts = [];
+  for (let i = 0; i <= 6; i++) {
+    const ly = -P.L / 2 + P.L * i / 6;
+    pts.push(toWorld(y, -P.W / 2, ly), toWorld(y, P.W / 2, ly));
+  }
+  return pts;
+}
+const hardpoint = y => toWorld(y, 0, P.L / 2 - HARDPOINT_FROM_TOP);
+
+// x of the CoM where an unpowered fall (engine off, full dynamics with drag)
+// first touches the ground
+function freeFallImpactX(y0) {
+  let y = y0.slice(); y[6] = 0;
+  for (let i = 0; i < 4000; i++) {
+    y = rk4(y, [0, y[7]], 0.05);
+    if (hullPoints(y).some(p => p[1] <= 0)) break;
+  }
+  return y[0];
+}
+
+// ----------------------------------------------------------------------------
+// Checkpoints: circles the booster must fly through, in order. On entry the
+// velocity must be inside the ranges and, for a safety gate, an unpowered fall
+// from that state must end at least safeDist from the tower. Passing below a
+// checkpoint without entering it misses it. A catch only counts when every
+// checkpoint was passed.
+// ----------------------------------------------------------------------------
+const CP_KEY = 'booster.checkpoints.v1';
+let CHECKPOINTS = (() => { try { return JSON.parse(localStorage.getItem(CP_KEY)) || []; } catch (e) { return []; } })();
+function persistCheckpoints() { try { localStorage.setItem(CP_KEY, JSON.stringify(CHECKPOINTS)); } catch (e) {} }
+// safeDist default 80 m: clear of the tower and the 46 m arms, and below the
+// 100 m the start is aimed at, so an untouched coast still passes the gate
+const newCheckpoint = (o = {}) => ({ x: 200, y: 350, r: 60, vxMin: -15, vxMax: 5, vyMin: -40, vyMax: 0, safe: false, safeDist: 80, ...o });
+
+function cpTracker() {
+  const st = CHECKPOINTS.map(() => ({ s: 'pending', why: '' }));
+  let next = 0;
+  return {
+    st,
+    update(y) {
+      while (next < CHECKPOINTS.length) {
+        const c = CHECKPOINTS[next];
+        if (Math.hypot(y[0] - c.x, y[1] - c.y) <= c.r) {
+          const why = [];
+          if (y[2] < c.vxMin || y[2] > c.vxMax) why.push(`vx ${y[2].toFixed(1)}`);
+          if (y[3] < c.vyMin || y[3] > c.vyMax) why.push(`vy ${y[3].toFixed(1)}`);
+          if (c.safe) {
+            const ix = freeFallImpactX(y);
+            if (ix < c.safeDist && ix > TOWER.x0 - c.safeDist) why.push(`free fall lands at x = ${ix.toFixed(0)} m`);
+          }
+          st[next] = why.length ? { s: 'failed', why: why.join(', ') } : { s: 'passed', why: '' };
+        } else if (y[1] < c.y - c.r) st[next] = { s: 'failed', why: 'missed' };
+        else break;
+        next++;
+      }
+    },
+    // a catch is refused while any checkpoint is not passed
+    refusal() {
+      const i = st.findIndex(c => c.s !== 'passed');
+      return i < 0 ? null : `Catch refused — checkpoint ${i + 1} ${st[i].s === 'failed' ? 'failed (' + st[i].why + ')' : 'not reached'}`;
+    },
+  };
+}
+
+// solve the initial vx (bisection) so that the free fall ends at x = targetX
+function aimVx(y0, targetX) {
+  let lo = -800, hi = 200;                  // impact x decreases monotonically with vx
+  for (let i = 0; i < 40; i++) {
+    const mid = (lo + hi) / 2, y = y0.slice(); y[2] = mid;
+    if (freeFallImpactX(y) > targetX) hi = mid; else lo = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+// ============================================================================
+// Game state
+// ============================================================================
+const H = 1 / 60;                  // control / integration period [s]
+let S;                              // game state
+
+// ----------------------------------------------------------------------------
+// Recorded runs (persisted in localStorage)
+//   A run stores its scenario, vehicle parameters, exact initial state and the
+//   control sequence. Controls are quantized to 1e-4 of full range in every
+//   mode, so the stored integers reproduce the flown commands exactly and a
+//   replay with zero correction retraces the run bit for bit.
+//   run = { id, date, scenario, params, y0, u: [[thr, gim]...] (ints),
+//           traj: [[x, y, theta]...] (every TRAJ_EVERY steps), outcome, score, dist, speed }
+// ----------------------------------------------------------------------------
+const U_RES = 1e4, TRAJ_EVERY = 2, STORE_KEY = 'booster.runs.v1';
+const quantU = u => [Math.round(u[0] / D.Tmax * U_RES), Math.round(u[1] / D.gimMax * U_RES)];
+const decodeU = q => [q[0] / U_RES * D.Tmax, q[1] / U_RES * D.gimMax];
+
+let RUNS = loadRuns();
+
+// Propellant used by a stored run, for recordings saved before it was stored.
+// Thrust follows its command with a first-order lag, so over a step with a
+// constant command c the thrust integral is exact:
+//   ∫T dt = c·H + (T0 − c)·τ·(1 − e^(−H/τ)),   then T → c + (T0 − c)·e^(−H/τ)
+function runFuel(run) {
+  const p = run.params, d = derived(p), a = Math.exp(-H / p.tauT);
+  let T = run.y0[6], m = run.y0[8];
+  for (const q of run.u) {
+    const c = q[0] / U_RES * d.Tmax;
+    let dm = (c * H + (T - c) * p.tauT * (1 - a)) / (p.Isp * G0);
+    dm = Math.min(dm, Math.max(0, m - d.mDry));         // no thrust once the tanks are dry
+    m -= dm; T = c + (T - c) * a;
+  }
+  return (run.y0[8] - m) / 1e3;
+}
+if (RUNS.some(r => r.fuel == null)) {
+  RUNS.forEach(r => { if (r.fuel == null) r.fuel = runFuel(r); });
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(RUNS)); } catch (e) {}
+}
+let REPLAY_ID = null;               // id of the run used as replay base; null = free flight
+let storageMsg = '';
+
+function loadRuns() {
+  try { return JSON.parse(localStorage.getItem(STORE_KEY)) || []; } catch (e) { return []; }
+}
+function persistRuns() {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(RUNS)); storageMsg = ''; }
+  catch (e) { storageMsg = 'Could not save to browser storage (full or blocked) — runs are kept until the page is closed.'; }
+}
+const runById = id => RUNS.find(r => r.id === id);
+
+// outcome: S.outcome after a catch or crash
+function makeRun(outcome) {
+  return buildRun(S.y0, S.history.map(h => [h[10], h[11]]), S.history.map(h => h.slice(1, 10)), outcome);
+}
+
+// us: applied controls per step, states: state after each step
+function buildRun(y0, us, states, outcome) {
+  const r2 = v => Math.round(v * 100) / 100, r4 = v => Math.round(v * 1e4) / 1e4;
+  const pt = y => [r2(y[0]), r2(y[1]), r4(y[4])];
+  const traj = [pt(y0)];
+  states.forEach((y, i) => { if ((i + 1) % TRAJ_EVERY === 0) traj.push(pt(y)); });
+  return {
+    id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    date: new Date().toISOString(), scenario: $('scenario').value, params: { ...P },
+    y0: y0.slice(), u: us.map(quantU), traj,
+    outcome: { win: outcome.win, msg: outcome.msg, partial: !!outcome.partial },
+    score: outcome.score, dist: outcome.dist, speed: outcome.speed,
+    fuel: (y0[8] - (states.length ? states[states.length - 1] : y0)[8]) / 1e3,   // propellant used [t]
+  };
+}
+
+// score 0..100 from the distance of the hardpoints to the ideal catch spot and the speed
+function scoreOf(y) {
+  const hp = hardpoint(y);
+  const dist = Math.hypot(hp[0] - CATCH.x, hp[1] - ARM.y), speed = Math.hypot(y[2], y[3]);
+  return { score: 100 * Math.exp(-dist / 20) * Math.exp(-speed / 10), dist, speed };
+}
+
+// ----------------------------------------------------------------------------
+// Flow: A restart in correction mode · B save over the base · X save as a new
+//       entry (both only after a catch or crash, then restart correcting it;
+//       in design mode they save the design) · Y restart in free flight.
+//       REPLAY_ID is the base (★) and is kept while flying free, so A goes
+//       back to correcting it. Mode, base and scenario survive a page reload.
+// ----------------------------------------------------------------------------
+let FREE = false;                   // true: free flight even if a base exists
+
+// Rewind start point, chosen by scrubbing back after a catch/crash: each restart
+// fast-forwards through these recorded controls (bit-exact) and the player takes
+// over from there. null = start at t = 0.
+let START = null;                   // { y0, u: [[thr, gim]...] (ints), params, scenario, pos: [x, y] }
+
+function reset() {
+  if (REPLAY_ID && !runById(REPLAY_ID)) REPLAY_ID = null;
+  const run = !FREE && REPLAY_ID && runById(REPLAY_ID);
+  const setup = START || run;        // a replay / restart uses its own scenario and vehicle
+  if (setup) {
+    Object.assign(P, setup.params);
+    $('scenario').value = setup.scenario;
+    syncParamInputs();
+  }
+  D = derived(P);
+  const sc = SCENARIOS[$('scenario').value];
+  const j = (v, r) => v * (1 + (Math.random() * 2 - 1) * r);
+  let y0;
+  if (START) y0 = START.y0.slice();
+  else if (run) y0 = run.y0.slice();
+  else {
+    y0 = [j(sc.x, 0.05), j(sc.y, 0.05), 0, j(sc.vy, 0.1),
+          sc.thDeg * Math.PI / 180 + (Math.random() - 0.5) * 0.05, sc.om,
+          sc.engine ? 0.5 * D.Tmax : 0, 0, D.m0];
+    y0[2] = aimVx(y0, SAFE_IMPACT);
+  }
+  S = {
+    t: 0, y: y0, y0: y0.slice(), ref: run || null, replaying: !!run, takeoverAt: null,
+    engineOn: run ? run.u[0][0] > 0 : sc.engine, throttle: 0.5, outcome: null, paused: false,
+    trail: [], history: [], pred: [], acc: 0,
+    startK: 0, forcedU: null, scrubK: null, cpt: cpTracker(),
+  };
+  input.throttleRate = 0.5;
+  if (START) fastForward(START.u);
+  $('banner').style.display = 'none';
+  updateModeInfo();
+  persistState();
+}
+
+// replay the start segment instantly; afterwards the mode (base replay or free
+// flight) continues from step k
+function fastForward(us) {
+  for (const q of us) { S.forcedU = decodeU(q); step(); if (S.outcome) break; }
+  S.forcedU = null;
+  S.startK = S.history.length;
+  if (!S.startK) return;
+  const T = S.history[S.startK - 1][10];
+  S.engineOn = T > 0;
+  if (S.engineOn) input.throttleRate = T / D.Tmax;
+  S.trail = S.history.filter((h, i) => i % 4 === 0).map(h => [h[1], h[2]]);
+}
+
+function startOver() { FREE = true; START = null; closeList(); reset(); }   // Y
+
+// A: restart correcting the base (free flight if there is none). After a
+// catch/crash with a rewound time, that time becomes the new start point;
+// without rewinding (or scrubbed back to the end) the restart is unchanged.
+// R3 (taken = true): the same restart, but control is taken over right away
+function restartCorrection(taken = false) {
+  if (S.outcome && S.scrubK != null && Math.round(S.scrubK) < S.history.length) setStart(Math.round(S.scrubK));
+  FREE = false; closeList(); reset();
+  if (taken) takeOver();
+}
+
+// L3: take over from the replay; once in control, toggles the engine
+function engineOrTakeOver() { if (S.replaying) takeOver(); else toggleEngine(); }
+
+function setStart(k) {
+  if (k <= 0) { START = null; return; }
+  const h = S.history[k - 1];
+  START = {
+    y0: S.y0.slice(), u: S.history.slice(0, k).map(r => quantU([r[10], r[11]])),
+    params: { ...P }, scenario: $('scenario').value, pos: [h[1], h[2]],
+  };
+}
+
+// ----------------------------------------------------------------------------
+// Rewind after a catch/crash: right stick → goes back in time, ← forward
+// (quadratic rate, full deflection = 10 s per second)
+// ----------------------------------------------------------------------------
+const stateAt = k => k === 0 ? S.y0.slice() : S.history[k - 1].slice(1, 10);
+
+function scrub(dt) {
+  const N = S.history.length, rx = input.rx;
+  if (!N || (!rx && S.scrubK == null)) return;
+  if (S.scrubK == null) S.scrubK = N;
+  S.scrubK = Math.max(0, Math.min(N, S.scrubK - Math.sign(rx) * rx * rx * 10 / H * dt));
+  const k = Math.round(S.scrubK);
+  S.y = stateAt(k); S.t = k * H;
+  S.forcedU = k < N ? [S.history[k][10], S.history[k][11]] : null;   // for the indicators
+  $('banner').style.display = 'none';
+}
+
+// save the run so far (finished or not) and restart correcting it:
+// B overwrites the base in place (new entry if there is none), X adds a new entry
+// only a finished flight (catch or crash) can be saved, never one in progress
+function saveAndReplay(asNew) {
+  if (!S.outcome || !S.history.length) return;
+  storeRun(makeRun(S.outcome), asNew);
+  closeList(); reset();
+}
+
+// B / F overwrite the base in place (a new entry if there is none), X / N add a new entry
+function storeRun(run, asNew) {
+  const i = asNew ? -1 : RUNS.findIndex(r => r.id === REPLAY_ID);
+  if (i >= 0) { run.id = RUNS[i].id; RUNS[i] = run; }
+  else RUNS.unshift(run);
+  persistRuns();
+  REPLAY_ID = run.id; FREE = false;
+}
+
+const STATE_KEY = 'booster.state.v1';
+function persistState() {
+  try { localStorage.setItem(STATE_KEY, JSON.stringify({ baseId: REPLAY_ID, free: FREE, scenario: $('scenario').value, start: START })); } catch (e) {}
+}
+function restoreState() {
+  let st = null;
+  try { st = JSON.parse(localStorage.getItem(STATE_KEY)); } catch (e) {}
+  if (!st) return;
+  if (SCENARIOS[st.scenario]) $('scenario').value = st.scenario;
+  REPLAY_ID = runById(st.baseId) ? st.baseId : null;
+  FREE = !!st.free;
+  START = st.start || null;
+}
+
+function updateModeInfo() {
+  const base = REPLAY_ID && runById(REPLAY_ID);
+  const baseTxt = base ? `base ★ ${fmtDate(base.date)} · score ${base.score.toFixed(1)}` : 'no base yet — B / X after a catch or crash saves one';
+  $('modeInfo').innerHTML = (S && S.ref)
+    ? `<span style="color:#a78bfa">Replay + correct</span><br><span class="k">${baseTxt}</span>`
+    : `Free flight<br><span class="k">${baseTxt} · ${RUNS.length} recording(s)</span>`;
+}
+function fmtDate(iso) {
+  const d = new Date(iso), p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function commands() {
+  if (S.forcedU) return S.forcedU;   // fast-forward through a start segment / rewind view
+  const sign = $('invGimbal').checked ? -1 : 1;
+  let u;
+  if (S.replaying) u = replayCommands(sign);
+  else {
+    const thr = S.engineOn && S.y[8] > D.mDry ? Math.max(P.minThr, input.throttle()) : 0;
+    u = [thr * D.Tmax, sign * input.gimbal() * D.gimMax];
+  }
+  return decodeU(quantU(u));
+}
+
+// recorded control + small stick correction; engine on/off follows the recording,
+// past the end of the recording the last command is held. k = step index, m = mass
+function replayCommands(sign, k = S.history.length, m = S.y[8]) {
+  const u = S.ref.u, rec = decodeU(u[Math.min(k, u.length - 1)]);
+  const gT = parseFloat($('corrThr').value) / 100, gD = parseFloat($('corrGim').value) / 100;
+  let T = 0;
+  if (rec[0] > 0 && m > D.mDry)
+    T = Math.min(D.Tmax, Math.max(P.minThr * D.Tmax, rec[0] + input.corrThr * gT * D.Tmax));
+  const dl = Math.max(-D.gimMax, Math.min(D.gimMax, rec[1] + sign * input.rx * gD * D.gimMax));
+  return [T, dl];
+}
+
+function step() {
+  const u = commands();
+  if (S.replaying) S.engineOn = u[0] > 0;
+  const prev = S.y;
+  const next = integrate(prev, u, H);
+  S.t += H;
+  S.history.push([S.t, ...next, ...u]);
+  S.y = next;
+  checkContacts(prev, next);
+}
+
+// ----------------------------------------------------------------------------
+// Recordings list (paused while open)
+// ----------------------------------------------------------------------------
+const LIST = { open: false, sel: 0, delArm: null };
+
+function openList() {
+  LIST.open = true; LIST.delArm = null; keys.clear();
+  document.body.classList.add('listing');
+  const i = RUNS.findIndex(r => r.id === REPLAY_ID);
+  LIST.sel = i >= 0 ? i : 0;
+  $('runs').style.display = 'block';
+  $('banner').style.display = 'none';
+  renderList();
+}
+function closeList() {
+  LIST.open = false; $('runs').style.display = 'none';
+  document.body.classList.remove('listing');
+  if (S.outcome) $('banner').style.display = 'block';
+}
+function listMove(d) {
+  if (!RUNS.length) return;
+  LIST.sel = (LIST.sel + d + RUNS.length) % RUNS.length; LIST.delArm = null; renderList();
+}
+function listActivate() {
+  const run = RUNS[LIST.sel];
+  if (!run) return;
+  REPLAY_ID = run.id; FREE = false; START = null; closeList(); reset();
+}
+function listDelete() {
+  const run = RUNS[LIST.sel];
+  if (!run) return;
+  if (LIST.delArm !== run.id) { LIST.delArm = run.id; return renderList(); }
+  RUNS.splice(LIST.sel, 1);
+  persistRuns();
+  if (REPLAY_ID === run.id) REPLAY_ID = null;   // current flight keeps going; next reset is free flight
+  LIST.sel = Math.min(LIST.sel, RUNS.length - 1); LIST.delArm = null;
+  renderList(); updateModeInfo();
+}
+function renderList() {
+  if (!RUNS.length) {
+    $('runsList').innerHTML = `<div class="k">No recordings yet. After a landing or crash press <b>X</b> / F to save the run.</div>`;
+    return;
+  }
+  const rows = RUNS.map((r, i) => {
+    const [day, time] = fmtDate(r.date).split(' ');
+    const cls = r.id === LIST.delArm ? 'del' : i === LIST.sel ? 'sel' : '';
+    const res = r.outcome.win ? '<span style="color:var(--ok)">✓ caught</span>'
+      : r.outcome.partial ? `<span style="color:var(--warn)">● ${r.outcome.msg}</span>`
+      : `<span style="color:var(--bad)">✕ ${r.outcome.msg}</span>`;
+    return `<tr class="${cls}"><td>${r.id === REPLAY_ID ? '★' : ''}</td><td>${day}</td><td>${time}</td><td>${r.scenario}</td>` +
+      `<td>${(r.u.length * H).toFixed(1)} s</td><td>${res}</td><td><b>${r.score.toFixed(1)}</b></td>` +
+      `<td>${r.fuel.toFixed(1)} t</td>` +
+      `<td class="k">${r.dist.toFixed(0)} m · ${r.speed.toFixed(1)} m/s</td></tr>` +
+      (r.id === LIST.delArm ? `<tr class="del"><td></td><td colspan="8">press B / Del again to delete this recording</td></tr>` : '');
+  }).join('');
+  $('runsList').innerHTML =
+    (storageMsg ? `<div style="color:var(--warn)">${storageMsg}</div>` : '') +
+    `<table><tr><th></th><th>date</th><th>time</th><th>scenario</th><th>length</th><th>result</th><th>score</th><th>propellant</th><th>dist · speed</th></tr>${rows}</table>`;
+  const sel = $('runsList').querySelector('tr.sel, tr.del');
+  if (sel) sel.scrollIntoView({ block: 'nearest' });
+}
+
+// ----------------------------------------------------------------------------
+// Design mode: the whole flight as piecewise-constant controls
+//   2^level equal segments over `duration`; raising the level splits every
+//   segment in half (values copied), lowering it merges pairs (averaged).
+//   Each segment: thr 0..1 (0 = engine off, otherwise at least min throttle),
+//   gim -1..1 of the gimbal range. Every edit re-simulates the full flight
+//   from the scenario's nominal start.
+// ----------------------------------------------------------------------------
+const DESIGN_KEY = 'booster.design.v1';
+const DM = { on: false, duration: 20, level: 2, segs: null, sel: 0, sim: null };
+DM.segs = Array.from({ length: 4 }, () => ({ thr: 0, gim: 0 }));
+
+function loadDesign() {
+  try {
+    const d = JSON.parse(localStorage.getItem(DESIGN_KEY));
+    if (d && d.segs && d.segs.length === 2 ** d.level) Object.assign(DM, { duration: d.duration, level: d.level, segs: d.segs, on: !!d.on });
+  } catch (e) {}
+}
+function persistDesign() {
+  try { localStorage.setItem(DESIGN_KEY, JSON.stringify({ duration: DM.duration, level: DM.level, segs: DM.segs, on: DM.on })); } catch (e) {}
+}
+
+const segU = s => [s.thr <= 0 ? 0 : Math.max(P.minThr, s.thr) * D.Tmax, s.gim * D.gimMax];
+const segSteps = () => Math.round(DM.duration / H) / DM.segs.length;   // steps per segment (may be fractional)
+
+function designSimulate() {
+  D = derived(P);
+  const N = Math.round(DM.duration / H), per = N / DM.segs.length;
+  const sim = simulate(nominalY0($('scenario').value), k => segU(DM.segs[Math.min(DM.segs.length - 1, Math.floor(k / per))]), N, true);
+  if (!sim.outcome) sim.outcome = { win: false, msg: 'still flying at the end', partial: true, ...scoreOf(sim.states[sim.states.length - 1]) };
+  DM.sim = sim;
+  persistDesign();
+  renderDesign();
+}
+
+function setLevel(n) {
+  n = Math.max(0, Math.min(8, n | 0));
+  while (DM.level < n) { DM.segs = DM.segs.flatMap(s => [{ ...s }, { ...s }]); DM.sel *= 2; DM.level++; }
+  while (DM.level > n) {
+    const m = [];
+    for (let i = 0; i < DM.segs.length; i += 2)
+      m.push({ thr: (DM.segs[i].thr + DM.segs[i + 1].thr) / 2, gim: (DM.segs[i].gim + DM.segs[i + 1].gim) / 2 });
+    DM.segs = m; DM.sel = Math.floor(DM.sel / 2); DM.level--;
+  }
+  $('dmLevel').value = DM.level;
+  designSimulate();
+}
+
+function enterDesign() {
+  closeList();
+  DM.on = true;
+  ['design'].forEach(id => $(id).style.display = 'block');
+  ['help', 'pad', 'banner', 'hud'].forEach(id => $(id).style.display = 'none');
+  $('dmDur').value = DM.duration; $('dmLevel').value = DM.level;
+  designSimulate();
+}
+function exitDesign() {
+  DM.on = false; persistDesign();
+  $('design').style.display = 'none';
+  $('settings').style.maxHeight = '';
+  ['help', 'pad', 'hud'].forEach(id => $(id).style.display = '');
+  reset();
+}
+function toggleDesign() { if (DM.on) exitDesign(); else enterDesign(); }
+
+// save the designed flight as a recording and start correcting it
+// "Fly it", X / N: save as a new entry; B / F: save over the base
+function flyDesign(asNew = true) {
+  const sim = DM.sim, n = sim.outcomeK + 1;   // a flight ends at the outcome
+  storeRun(buildRun(sim.y0, sim.u.slice(0, n), sim.states.slice(0, n), sim.outcome), asNew);
+  START = null;
+  exitDesign();
+}
+
+function renderDesign() {
+  const n = DM.segs.length, s = DM.segs[DM.sel], dt = DM.duration / n;
+  $('dmSegInfo').textContent = `${n} segment${n > 1 ? 's' : ''} × ${dt.toFixed(2)} s`;
+  const pts = [DM.sim.y0, ...DM.sim.states], per = segSteps(), deg = 180 / Math.PI;
+  const ya = pts[Math.min(pts.length - 1, Math.round(DM.sel * per))], yb = pts[Math.min(pts.length - 1, Math.round((DM.sel + 1) * per))];
+  // acceleration along the booster axis (kinematic, includes gravity) with this segment's command
+  const u = decodeU(quantU(segU(s)));
+  const aAx = y => { const f = dynamics(y, u); return -Math.sin(y[4]) * f[2] + Math.cos(y[4]) * f[3]; };
+  const v = y => Math.hypot(y[2], y[3]);
+  $('dmSegTitle').textContent = `segment ${DM.sel + 1} (${(DM.sel * dt).toFixed(1)}–${((DM.sel + 1) * dt).toFixed(1)} s) · ` +
+    `θ ${(ya[4] * deg).toFixed(1)}° → ${(yb[4] * deg).toFixed(1)}° · ω ${(ya[5] * deg).toFixed(1)} → ${(yb[5] * deg).toFixed(1)}°/s · ` +
+    `v ${v(ya).toFixed(1)} → ${v(yb).toFixed(1)} m/s · a∥ ${aAx(ya).toFixed(1)} → ${aAx(yb).toFixed(1)} m/s²`;
+  $('dmThr').value = Math.round(s.thr * 1000); $('dmGim').value = Math.round(s.gim * 1000);
+  $('dmThrV').textContent = s.thr <= 0 ? 'engine off' : `${(Math.max(P.minThr, s.thr) * 100).toFixed(1)}%`;
+  $('dmGimV').textContent = `${(s.gim * P.gimMaxDeg).toFixed(2)}°`;
+  const sim = DM.sim, o = sim.outcome, t = (sim.outcomeK + 1) * H;
+  const used = (sim.y0[8] - sim.states[sim.outcomeK][8]) / 1e3, total = (D.m0 - D.mDry) / 1e3;
+  $('dmResult').innerHTML = `<b style="color:${o.win ? 'var(--ok)' : o.partial ? 'var(--warn)' : 'var(--bad)'}">${o.msg}</b>` +
+    ` at ${t.toFixed(1)} s · score ${o.score.toFixed(1)} · ${o.dist.toFixed(1)} m from the ideal spot · ${o.speed.toFixed(1)} m/s` +
+    ` · propellant used ${used.toFixed(1)} of ${total.toFixed(0)} t`;
+  drawTimeline();
+}
+
+// timeline editor: throttle lane on top (0..100 %), gimbal lane below (±100 %)
+const TL = { ml: 54, thrTop: 8, thrBot: 60, gimTop: 74, gimBot: 128 };
+function drawTimeline() {
+  const c = $('tl'), r = c.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+  c.width = r.width * dpr; c.height = r.height * dpr;
+  const g = c.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const n = DM.segs.length, w = (r.width - TL.ml - 8) / n, gMid = (TL.gimTop + TL.gimBot) / 2;
+  g.font = '11px ui-monospace, monospace'; g.fillStyle = '#8492b8';
+  g.fillText('thrust', 4, (TL.thrTop + TL.thrBot) / 2 + 4); g.fillText('gimbal', 4, gMid + 4);
+  g.strokeStyle = '#2a3656'; g.lineWidth = 1;
+  g.strokeRect(TL.ml, TL.thrTop, n * w, TL.thrBot - TL.thrTop); g.strokeRect(TL.ml, TL.gimTop, n * w, TL.gimBot - TL.gimTop);
+  g.beginPath(); g.moveTo(TL.ml, gMid); g.lineTo(TL.ml + n * w, gMid); g.stroke();
+  // min-throttle line
+  const yMin = TL.thrBot - P.minThr * (TL.thrBot - TL.thrTop);
+  g.setLineDash([3, 4]); g.beginPath(); g.moveTo(TL.ml, yMin); g.lineTo(TL.ml + n * w, yMin); g.stroke(); g.setLineDash([]);
+  DM.segs.forEach((s, i) => {
+    const x = TL.ml + i * w, sel = i === DM.sel;
+    if (sel) { g.fillStyle = 'rgba(251,191,36,0.12)'; g.fillRect(x, TL.thrTop, w, TL.gimBot - TL.thrTop); }
+    const thrEff = s.thr <= 0 ? 0 : Math.max(P.minThr, s.thr);
+    const hT = thrEff * (TL.thrBot - TL.thrTop);
+    g.fillStyle = sel ? '#fbbf24' : '#60a5fa'; g.fillRect(x + 1, TL.thrBot - hT, w - 2, hT);
+    const hG = s.gim * (TL.gimBot - TL.gimTop) / 2;
+    g.fillStyle = sel ? '#fbbf24' : '#f87171'; g.fillRect(x + 1, Math.min(gMid, gMid - hG), w - 2, Math.abs(hG));
+    g.strokeStyle = '#2a3656'; g.beginPath(); g.moveTo(x, TL.thrTop); g.lineTo(x, TL.gimBot); g.stroke();
+    if (n <= 32 || i % (n / 16) === 0) { g.fillStyle = '#8492b8'; g.fillText(`${(i * DM.duration / n).toFixed(n > 16 ? 0 : 1)}`, x + 2, TL.gimBot + 11); }
+  });
+}
+
+// clicking the timeline only selects a segment; values are set with the sliders
+function tlSelect(e) {
+  const r = $('tl').getBoundingClientRect(), x = e.clientX - r.left;
+  const n = DM.segs.length, i = Math.floor((x - TL.ml) / ((r.width - TL.ml - 8) / n));
+  if (i < 0 || i >= n || i === DM.sel) return;
+  DM.sel = i;
+  renderDesign();
+}
+
+// ----------------------------------------------------------------------------
+// Automatic search (see docs/trajectory-search.md)
+//   Controls are the design segments. Two cost functions:
+//   bidir   - integrate the first half of the segments forward from the start
+//             and the second half BACKWARD in time from the catch state; the
+//             cost is how far apart the two ends are where they meet (position,
+//             velocity, angle, angular rate)
+//   forward - integrate all segments forward; the cost is the distance of the
+//             final state from the catch state (classic single shooting)
+//   Both use a reduced model with instantaneous actuators (thrust lag is
+//   dissipative and blows up when integrated backward). The result is then
+//   checked with the full game model in the design view.
+//   Search: refinement level L = 1..maxLevel (2^L segments, each level warm
+//   started by splitting the previous one). At level L, step sizes 1/4, 1/8,
+//   ... (L of them). For each step size, go round all values (thrust, then
+//   gimbal, per segment) nudging each one step up or down, keeping the nudge
+//   only if the cost drops; repeat the round (values may move again, also
+//   back) until nothing changes, at most 4 rounds, then halve the step.
+// ----------------------------------------------------------------------------
+const OPT = { running: false, stop: false, fwd: null, bwd: null, evals: 0 };
+const MATCH_SCALE = [10, 10, 2, 2, 3 * Math.PI / 180, 2 * Math.PI / 180];   // m, m, m/s, m/s, rad, rad/s
+
+// actuators follow the commands instantly (state T, delta = u)
+function reducedDynamics(y, u) {
+  const yy = y.slice(); yy[6] = u[0]; yy[7] = u[1];
+  const d = dynamics(yy, u); d[6] = 0; d[7] = 0;
+  return d;
+}
+
+// the moment of a perfect catch: hardpoints at the ideal spot, upright, 1 m/s down
+function catchState(m) {
+  return [CATCH.x, ARM.y - (P.L / 2 - HARDPOINT_FROM_TOP), 0, -1, 0, 0, 0, 0, m];
+}
+
+function segFuel(s, dur) { return segU(s)[0] * dur / (P.Isp * G0); }
+
+// integrate the segments i0..i1-1 (dir = +1) or i1-1..i0 (dir = -1) with the
+// reduced model; returns end state, sampled points and a collision penalty
+function runSegments(y, segs, i0, i1, dir, segDur, out) {
+  const m = Math.max(1, Math.round(segDur / 0.1)), h = dir * segDur / m;
+  let pen = 0;
+  for (let j = 0; j < i1 - i0; j++) {
+    const s = segs[dir > 0 ? i0 + j : i1 - 1 - j], u = segU(s);
+    for (let k = 0; k < m; k++) {
+      y = rk4(y, u, h, reducedDynamics);
+      pen += collisionPenalty(y);
+      if (out) out.push([y[0], y[1], y[4]]);
+    }
+  }
+  return { y, pen };
+}
+
+function collisionPenalty(y) {
+  let pen = 0;
+  for (const [px, py] of hullPoints(y)) {
+    if (py < 0) pen += 1 - py / 10;
+    else if (px >= TOWER.x0 && px <= TOWER.x1 && py <= TOWER.h) pen += 1;
+  }
+  return pen;
+}
+
+// the game's own discretisation (step H, same segment boundaries, quantized
+// controls, actuator lag), stopping when the hardpoints come down to arm
+// height - the moment the catch is judged
+function runGameModel(y, segs, out) {
+  const n = segs.length, N = Math.round(DM.duration / H), per = N / n;
+  let pen = 0;
+  for (let k = 0; k < N; k++) {
+    const u = decodeU(quantU(segU(segs[Math.min(n - 1, Math.floor(k / per))])));
+    const hp0 = hardpoint(y)[1];
+    y = rk4(y, u, H);
+    if (k % 6 === 0) pen += collisionPenalty(y);
+    if (out && k % 3 === 0) out.push([y[0], y[1], y[4]]);
+    if (hp0 >= ARM.y && hardpoint(y)[1] < ARM.y) break;
+  }
+  return { y, pen };
+}
+
+function stateDist(a, b) {
+  let s = 0;
+  for (let i = 0; i < 6; i++) s += ((a[i] - b[i]) / MATCH_SCALE[i]) ** 2;
+  return s;
+}
+
+function searchCost(segs, method, y0, keep) {
+  OPT.evals++;
+  const n = segs.length, segDur = DM.duration / n;
+  const mf = Math.max(D.mDry, y0[8] - segs.reduce((a, s) => a + segFuel(s, segDur), 0));
+  const target = catchState(mf);
+  const fPts = keep ? [] : null, bPts = keep ? [] : null;
+  let cost;
+  if (method === 'full') {
+    const F = runGameModel(y0, segs, fPts);
+    cost = stateDist(F.y, target) + 100 * F.pen;
+    if (keep) { OPT.fwd = fPts; OPT.bwd = null; OPT.gapA = F.y; OPT.gapB = target; }
+  } else if (method === 'forward') {
+    const F = runSegments(y0, segs, 0, n, 1, segDur, fPts);
+    cost = stateDist(F.y, target) + 100 * F.pen;
+    if (keep) { OPT.fwd = fPts; OPT.bwd = null; OPT.gapA = F.y; OPT.gapB = target; }
+  } else {
+    const half = n / 2;
+    const F = runSegments(y0, segs, 0, half, 1, segDur, fPts);
+    const B = runSegments(target, segs, half, n, -1, segDur, bPts);
+    cost = stateDist(F.y, B.y) + 100 * (F.pen + B.pen);
+    if (keep) { OPT.fwd = fPts; OPT.bwd = bPts; OPT.gapA = F.y; OPT.gapB = B.y; }
+  }
+  return cost;
+}
+
+// ----------------------------------------------------------------------------
+// Exhaustive meet-in-the-middle at level 2 (Task A in docs/trajectory-search.md)
+//   4 segments, each thrust and gimbal on a grid of G values (G = 9; thrust:
+//   off plus 8 levels from the minimum throttle to 100 %, gimbal: steps of 1/4
+//   of the range), so 81 combinations per segment and 6561 per half. Every forward half
+//   (segments 1-2 from the start) and every backward half (segments 4-3 back
+//   from the catch state) is integrated once - the forward first segment is
+//   shared - and then every forward end is compared with every backward end:
+//   43 M gap computations, pure arithmetic with early cut-offs. Returns the
+//   K best pairs with different forward halves, as level-2 starting points.
+//   The catch-state mass uses the backward half's own fuel plus the average
+//   forward fuel (each pair's exact mass is only known after pairing); the
+//   refinement and Newton afterwards use exact masses.
+// ----------------------------------------------------------------------------
+function mitmStarts(y0, K, G = 9) {
+  // thrust grid: engine off, then G − 1 values from the minimum throttle to 100 %
+  // (values below the minimum would all mean the same minimum throttle)
+  const segDur = DM.duration / 4, combos = [];
+  const thrVals = [0, ...Array.from({ length: G - 1 }, (_, a) => P.minThr + (1 - P.minThr) * a / (G - 2))];
+  for (const thr of thrVals) for (let b = 0; b < G; b++) combos.push({ thr, gim: -1 + 2 * b / (G - 1) });
+  const C = combos.length, fuel = combos.map(c => segFuel(c, segDur));
+  const one = (y, c, dir) => runSegments(y, [combos[c]], 0, 1, dir, segDur);
+  // forward halves: index c0 * C + c1
+  const FA = new Float64Array(C * C * 6), Fpen = new Float64Array(C * C);
+  let fuelSum = 0;
+  for (let c0 = 0; c0 < C; c0++) {
+    const r1 = one(y0, c0, 1);
+    for (let c1 = 0; c1 < C; c1++) {
+      const r2 = one(r1.y, c1, 1), k = c0 * C + c1;
+      for (let j = 0; j < 6; j++) FA[k * 6 + j] = r2.y[j] / MATCH_SCALE[j];
+      Fpen[k] = r1.pen + r2.pen; fuelSum += fuel[c0] + fuel[c1];
+    }
+  }
+  const fuelFwd = fuelSum / (C * C);
+  // backward halves: index c2 * C + c3 (segment 4 integrated back first, then 3)
+  const BA = new Float64Array(C * C * 6), Bpen = new Float64Array(C * C);
+  for (let c3 = 0; c3 < C; c3++) for (let c2 = 0; c2 < C; c2++) {
+    const mf = Math.max(D.mDry, y0[8] - fuelFwd - fuel[c2] - fuel[c3]);
+    const r1 = one(catchState(mf), c3, -1), r2 = one(r1.y, c2, -1), k = c2 * C + c3;
+    for (let j = 0; j < 6; j++) BA[k * 6 + j] = r2.y[j] / MATCH_SCALE[j];
+    Bpen[k] = r1.pen + r2.pen;
+  }
+  // pairing: for every collision-free forward half, its best collision-free backward half
+  const N = C * C, bestJ = new Int32Array(N).fill(-1), bestD = new Float64Array(N).fill(Infinity);
+  let fallback = !Array.from(Fpen).some(p => p === 0) || !Array.from(Bpen).some(p => p === 0);
+  for (let i = 0; i < N; i++) {
+    if (!fallback && Fpen[i] > 0) continue;
+    const o = i * 6, f0 = FA[o], f1 = FA[o + 1], f2 = FA[o + 2], f3 = FA[o + 3], f4 = FA[o + 4], f5 = FA[o + 5];
+    let bd = Infinity, bj = -1;
+    for (let j = 0; j < N; j++) {
+      if (!fallback && Bpen[j] > 0) continue;
+      const q = j * 6;
+      let d = (f0 - BA[q]) ** 2 + (f1 - BA[q + 1]) ** 2;
+      if (d >= bd) continue;                       // early cut-off on position
+      d += (f2 - BA[q + 2]) ** 2 + (f3 - BA[q + 3]) ** 2;
+      if (d >= bd) continue;
+      d += (f4 - BA[q + 4]) ** 2 + (f5 - BA[q + 5]) ** 2 + (fallback ? 100 * (Fpen[i] + Bpen[j]) : 0);
+      if (d < bd) { bd = d; bj = j; }
+    }
+    bestJ[i] = bj; bestD[i] = bd;
+  }
+  const order = Array.from({ length: N }, (_, i) => i).filter(i => bestJ[i] >= 0).sort((a, b) => bestD[a] - bestD[b]);
+  return order.slice(0, K).map(i => {
+    const j = bestJ[i], c = [Math.floor(i / C), i % C, Math.floor(j / C), j % C];
+    return { cost: bestD[i], segs: c.map(k => ({ ...combos[k] })) };
+  });
+}
+
+async function autoSearch() {
+  if (OPT.running) { OPT.stop = true; return; }
+  const method = $('optMethod').value, maxL = Math.max(1, Math.min(7, parseInt($('optLevel').value) || 5));
+  OPT.running = true; OPT.stop = false; OPT.evals = 0; OPT.newton = null;
+  $('optRun').textContent = 'Stop';
+  D = derived(P);
+  const y0 = nominalY0($('scenario').value);
+  // normalized coordinates in [0, 1]: thr as is, gimbal (g + 1) / 2
+  let segs = [{ thr: 0.5, gim: 0 }, { thr: 0.5, gim: 0 }];
+  let best, lastYield = performance.now(), stage = '';
+  const t0 = performance.now();
+  // step sizes 2^-(d+1) for d = d0..d1; for each, rounds of single-value nudges
+  const refine = async (cost, d0, d1, label) => {
+    best = searchCost(segs, cost, y0);
+    for (let d = d0; d <= d1 && !OPT.stop; d++) {
+      const step = 2 ** -(d + 1);
+      for (let sweep = 0, improved = true; sweep < 4 && improved && !OPT.stop; sweep++) {
+        improved = false;
+        for (let i = 0; i < segs.length; i++) for (const key of ['thr', 'gim']) {
+          const s = segs[i], v = key === 'thr' ? s.thr : (s.gim + 1) / 2;
+          for (const nv of [v + step, v - step]) {
+            if (nv < 0 || nv > 1) continue;
+            const old = s[key];
+            s[key] = key === 'thr' ? nv : nv * 2 - 1;
+            const c = searchCost(segs, cost, y0);
+            if (c < best - 1e-9) { best = c; improved = true; break; }
+            s[key] = old;
+          }
+          if (!OPT.noYield && performance.now() - lastYield > 30) {   // noYield: batch runs from the console
+            $('optStatus').textContent = `${label} · depth ${d} · cost ${best.toFixed(3)} · ${OPT.evals} evaluations`;
+            searchCost(segs, cost, y0, true);
+            await new Promise(r => setTimeout(r, 0)); lastYield = performance.now();
+          }
+        }
+      }
+    }
+  };
+  const coarse = method === 'forward' || method === 'fwdpolish' ? 'forward' : 'bidir';
+  const polish = ['hybrid', 'fwdpolish', 'hybridnewton'].includes(method);
+  const newton = method.endsWith('newton');
+  if (method === 'mitmnewton') {
+    // start 0: the usual pattern search from level 1; starts 1..K: the K best exhaustive
+    // level-2 pairs, refined from level 3. Each gets Newton; keep the best in the game
+    // model (a catch with the least propellant, else the smallest miss).
+    const K = Math.max(1, Math.min(10, parseInt($('optK').value) || 3));
+    const starts = [null, ...mitmStarts(y0, K)];
+    let bestCand = null;
+    const T0 = DM.duration, outcomes = [];
+    for (let si = 0; si < starts.length && !OPT.stop; si++) {
+      DM.duration = T0;                            // a free-duration Newton may have moved it
+      let L0 = 3;
+      if (si === 0) { segs = [{ thr: 0.5, gim: 0 }, { thr: 0.5, gim: 0 }]; L0 = 1; }
+      else segs = starts[si].segs;
+      for (let L = L0; L <= maxL && !OPT.stop; L++) {
+        if (L > 1) segs = segs.flatMap(s => [{ ...s }, { ...s }]);
+        await refine('bidir', 1, L, `start ${si + 1}/${starts.length} · level ${L}/${maxL}`);
+      }
+      const nw = await newtonPolish(segs, y0, 20, $('optFreeT').checked), T = DM.duration;
+      DM.segs = segs; designSimulate();
+      const s = DM.sim, o = s.outcome;
+      const cand = { si, segs: segs.map(x => ({ ...x })), T, nw, win: o.win, dist: o.dist, fuel: (s.y0[8] - s.states[s.outcomeK][8]) / 1e3 };
+      outcomes.push({ si, win: o.win, msg: o.msg, dist: o.dist, fuel: cand.fuel });
+      if (!bestCand || (cand.win !== bestCand.win ? cand.win : cand.win ? cand.fuel < bestCand.fuel : cand.dist < bestCand.dist)) bestCand = cand;
+    }
+    if (bestCand) { segs = bestCand.segs; DM.duration = bestCand.T; OPT.newton = bestCand.nw; }
+    OPT.mitm = { winner: bestCand && bestCand.si, outcomes, costs: starts.slice(1).map(s => s.cost) };
+  } else {
+    for (let L = 1; L <= maxL && !OPT.stop; L++) {
+      if (L > 1) segs = segs.flatMap(s => [{ ...s }, { ...s }]);
+      await refine(coarse, 1, L, `level ${L}/${maxL}`);
+    }
+    // polish by forward shooting on the game model, warm started, finer steps
+    if (polish && !OPT.stop) await refine('full', 2, maxL + 2, 'polish (game model)');
+    if (newton && !OPT.stop) OPT.newton = await newtonPolish(segs, y0, 20, $('optFreeT').checked);
+  }
+  const finalCost = polish || newton ? 'full' : coarse;
+  best = searchCost(segs, finalCost, y0, true);
+  const g = OPT.gapA.map((v, i) => v - OPT.gapB[i]);
+  const gap = `Δpos ${Math.hypot(g[0], g[1]).toFixed(1)} m · Δv ${Math.hypot(g[2], g[3]).toFixed(2)} m/s · ` +
+              `Δθ ${(g[4] * 180 / Math.PI).toFixed(1)}° · Δω ${(g[5] * 180 / Math.PI).toFixed(2)}°/s`;
+  OPT.result = { method, cost: best, evals: OPT.evals, ms: performance.now() - t0, gap, segs: segs.map(s => ({ ...s })) };
+  DM.segs = segs; DM.level = Math.round(Math.log2(segs.length)); DM.sel = 0;
+  $('dmLevel').value = DM.level; $('dmDur').value = +DM.duration.toFixed(2);
+  designSimulate();
+  const nw = OPT.newton;
+  const nt = nw ? ` · Newton ${nw.iters} it, |r| ${nw.r0.toFixed(3)} → ${nw.r1.toFixed(4)}` +
+    (nw.T1 !== nw.T0 ? `, duration ${nw.T0.toFixed(2)} → ${nw.T1.toFixed(2)} s` : '') : '';
+  $('optStatus').textContent = `${OPT.stop ? 'stopped' : 'done'} · cost ${best.toFixed(3)} · ${OPT.evals} evaluations${nt} · ` +
+    `${(OPT.result.ms / 1000).toFixed(1)} s · ${finalCost === 'bidir' ? 'gap at the split' : 'miss at arm height'}: ${gap}`;
+  OPT.running = false; $('optRun').textContent = 'Run search';
+  return OPT.result;
+}
+
+// ----------------------------------------------------------------------------
+// Newton polish (Task B in docs/trajectory-search.md)
+//   unknowns  the segment controls: gimbal of every segment, thrust of every
+//             segment whose engine is on (the on/off pattern stays fixed)
+//   residual  r = scaled (state at the end time − catch state) for x, y, vx,
+//             vy, θ, ω, on the game's own discretisation (step H, quantized
+//             controls, thrust lag), plus the constraints below. The target sits
+//             END_OFFSET below the catch point, so at 1 m/s down the hardpoints
+//             cross arm height ~0.5 s before the end, where the game judges the
+//             catch. The booster may still brake between the crossing and the
+//             end (hard 24.75 s: 1.0 m/s at the end, 4.1 m/s at the crossing),
+//             but a smaller offset (0.2 m) caught less often (crossings slip
+//             past the end), and a residual taken at the crossing itself did
+//             not converge (docs/trajectory-search.md §5). Every result is
+//             judged by the full game simulation anyway.
+//   constraints  a second stage, only if the converged path still violates one
+//             (from a coarse start the path can run a kilometre underground,
+//             and the ground residual would swamp the end-state residuals);
+//             extra residuals that are zero when satisfied:
+//             contacts     √(∫ depth² dt) of hull points closer than 2 m to the
+//                          ground, and to the tower, along the whole flight
+//             checkpoints  per checkpoint: how far the closest approach stays
+//                          outside 80 % of the radius (/10 m); how far vx and vy
+//                          lie outside their ranges narrowed by 1 m/s on each
+//                          side (/2 m/s), the worst value inside the circle (the
+//                          game checks on entry), else at the closest approach;
+//                          for a safety gate how far short of safeDist + 10 m an
+//                          unpowered fall from there lands (/10 m)
+//   Jacobian  forward differences; a segment's control only affects the flight
+//             from its own start, so each column re-simulates from there.
+//   step      more unknowns than residuals: minimum-norm Levenberg–Marquardt
+//             du = −Jᵀ (J Jᵀ + λI)⁻¹ r, clamped to the bounds; a step is kept
+//             only if |r| drops, otherwise λ grows and the step is retried.
+// ----------------------------------------------------------------------------
+const NEWTON_EPS = 2e-3;
+
+let END_OFFSET = 0.5;                // m below the catch point at the end time
+
+const CLEAR = 2;                     // m: contact clearance that starts to count
+
+// constraint bookkeeping along a flight (copied into the cache at every
+// segment start, so a Jacobian column can resume from there)
+const newAcc = () => ({ g: 0, t: 0, cp: CHECKPOINTS.map(() => ({ d: Infinity, y: null, vx: 0, vy: 0 })) });
+const copyAcc = a => ({ g: a.g, t: a.t, cp: a.cp.map(c => ({ ...c })) });
+
+// how far v lies outside [lo, hi] narrowed by 1 m/s on each side (when wide
+// enough): aiming inside, like 80 % of the radius for position, because a
+// residual that only starts at the edge is traded off just short of it
+function velExcess(v, lo, hi) {
+  const m = Math.min(1, (hi - lo) / 4); lo += m; hi -= m;
+  return v < lo ? lo - v : v > hi ? v - hi : 0;
+}
+
+function accumulate(acc, y) {
+  for (const [px, py] of hullPoints(y)) {
+    if (py < CLEAR) acc.g += (CLEAR - py) ** 2 * H;
+    const depth = Math.min(px - (TOWER.x0 - CLEAR), TOWER.x1 + CLEAR - px, TOWER.h + CLEAR - py);
+    if (depth > 0) acc.t += depth ** 2 * H;
+  }
+  CHECKPOINTS.forEach((c, j) => {
+    const a = acc.cp[j], d = Math.hypot(y[0] - c.x, y[1] - c.y);
+    if (d < a.d) { a.d = d; a.y = y; }
+    if (d <= c.r) {      // the game checks velocity on entry: keep the worst inside the circle
+      a.vx = Math.max(a.vx, velExcess(y[2], c.vxMin, c.vxMax));
+      a.vy = Math.max(a.vy, velExcess(y[3], c.vyMin, c.vyMax));
+      a.inside = true;
+    }
+  });
+}
+
+function constraintResiduals(acc) {
+  const r = [Math.sqrt(acc.g), Math.sqrt(acc.t)];
+  CHECKPOINTS.forEach((c, j) => {
+    const { d, y, inside } = acc.cp[j];
+    // velocity: the worst inside the circle; never inside: at the closest approach
+    const ex = inside ? acc.cp[j].vx : velExcess(y[2], c.vxMin, c.vxMax);
+    const ey = inside ? acc.cp[j].vy : velExcess(y[3], c.vyMin, c.vyMax);
+    r.push(Math.max(0, d - 0.8 * c.r) / 10, ex / 2, ey / 2);
+    if (c.safe) {
+      const ix = freeFallImpactX(y);
+      r.push(ix < c.safeDist + 10 && ix > TOWER.x0 - c.safeDist - 10 ? (c.safeDist + 10 - ix) / 10 : 0);
+    }
+  });
+  return r;
+}
+
+// integrate segs on the game model from step k0 (state y, constraint
+// bookkeeping acc) to the end time and return the residual; cache (optional)
+// receives the state and bookkeeping at the start of every segment
+let NEWTON_CONSTRAINTS = false;      // set by newtonPolish for its second stage
+
+function newtonRun(y, segs, k0 = 0, cache = null, acc = null) {
+  const n = segs.length, N = Math.round(DM.duration / H), per = N / n;
+  y = y.slice(); acc = acc ? copyAcc(acc) : newAcc();
+  let seg = -1;
+  for (let k = k0; k < N; k++) {
+    const i = Math.min(n - 1, Math.floor(k / per));
+    if (cache && i !== seg) { cache[i] = { k, y: y.slice(), acc: copyAcc(acc) }; seg = i; }
+    y = rk4(y, decodeU(quantU(segU(segs[i]))), H);
+    if (NEWTON_CONSTRAINTS && k % 2 === 0) accumulate(acc, y);
+  }
+  const t = catchState(y[8]); t[1] -= END_OFFSET;
+  const r = MATCH_SCALE.map((s, j) => (y[j] - t[j]) / s);
+  return NEWTON_CONSTRAINTS ? [...r, ...constraintResiduals(acc)] : r;
+}
+
+// does the flight with these controls violate a contact or checkpoint constraint?
+function constraintsViolated(y0, segs) {
+  NEWTON_CONSTRAINTS = true;
+  const r = newtonRun(y0, segs);
+  NEWTON_CONSTRAINTS = false;
+  return r.slice(6).some(v => v > 1e-9);
+}
+
+// solve the small symmetric system A z = b (Gaussian elimination, partial pivoting)
+function solveSmall(A, b) {
+  const n = b.length, M = A.map((row, i) => [...row, b[i]]);
+  for (let c = 0; c < n; c++) {
+    let p = c; for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+    [M[c], M[p]] = [M[p], M[c]];
+    for (let r = c + 1; r < n; r++) { const f = M[r][c] / M[c][c]; for (let k = c; k <= n; k++) M[r][k] -= f * M[c][k]; }
+  }
+  const z = Array(n).fill(0);
+  for (let r = n - 1; r >= 0; r--) { let s = M[r][n]; for (let k = r + 1; k < n; k++) s -= M[r][k] * z[k]; z[r] = s / M[r][r]; }
+  return z;
+}
+
+// freeT: the duration is one more unknown (free final time). Changing it
+// stretches all segments in time; it is scaled by T_SCALE so that it weighs
+// like a control value in the minimum-norm step, and kept on the 1/60 s grid.
+const T_SCALE = 10, T_EPS = 0.5, T_MIN = 5, T_MAX = 120;
+
+// stage 1: end state only; stage 2 (only if needed): end state + constraints
+async function newtonPolish(segs, y0, maxIter = 20, freeT = false) {
+  NEWTON_CONSTRAINTS = false;
+  const a = await newtonStage(segs, y0, maxIter, freeT);
+  if (OPT.stop || !constraintsViolated(y0, segs)) return { ...a, constrained: false };
+  NEWTON_CONSTRAINTS = true;
+  const b = await newtonStage(segs, y0, maxIter, freeT);
+  NEWTON_CONSTRAINTS = false;
+  return { ...b, iters: a.iters + b.iters, r0: a.r0, rFree: a.r1, sims: a.sims + b.sims, T0: a.T0, constrained: true,
+           stillViolated: constraintsViolated(y0, segs) };
+}
+
+async function newtonStage(segs, y0, maxIter, freeT) {
+  const vars = [];
+  segs.forEach((s, i) => { if (s.thr > 0) vars.push([i, 'thr']); vars.push([i, 'gim']); });
+  if (freeT) vars.push([-1, 'T']);
+  const lo = k => k === 'thr' ? P.minThr : -1;
+  segs.forEach(s => { if (s.thr > 0) s.thr = Math.max(P.minThr, s.thr); });
+  const norm2 = r => r.reduce((a, v) => a + v * v, 0);
+  const T0 = DM.duration;
+  let cache = [], r = newtonRun(y0, segs, 0, cache);
+  const r0 = Math.sqrt(norm2(r));
+  let lambda = null, it = 0, sims = 1;
+  for (; it < maxIter && norm2(r) > 1e-6 && !OPT.stop; it++) {
+    // Jacobian, one column per unknown; a control re-simulates from its segment's start
+    const J = vars.map(([i, k]) => {
+      let ri, e;
+      if (k === 'T') {
+        const old = DM.duration; e = old + T_EPS > T_MAX ? -T_EPS : T_EPS;
+        DM.duration = old + e; ri = newtonRun(y0, segs); DM.duration = old;
+        e /= T_SCALE;
+      } else {
+        const s = segs[i], old = s[k]; e = old + NEWTON_EPS > 1 ? -NEWTON_EPS : NEWTON_EPS;
+        s[k] = old + e;
+        ri = newtonRun(cache[i].y, segs, cache[i].k, null, cache[i].acc);
+        s[k] = old;
+      }
+      sims++;
+      return ri.map((v, j) => (v - r[j]) / e);        // column as an array over residuals
+    });
+    const m = r.length, JJt = Array.from({ length: m }, (_, a) => Array.from({ length: m }, (_, b) =>
+      J.reduce((acc, col) => acc + col[a] * col[b], 0)));
+    // initial damping from the 6 end-state rows only, so constraint rows that are
+    // all zero (nothing violated) leave the iteration exactly as without them
+    if (lambda == null) lambda = 1e-3 * JJt.slice(0, 6).reduce((a, row, i) => a + row[i], 0) / 6;
+    let accepted = false;
+    for (let tries = 0; tries < 8 && !accepted; tries++) {
+      const z = solveSmall(JJt.map((row, a) => row.map((v, b) => v + (a === b ? lambda : 0))), r);
+      const old = segs.map(s => ({ ...s })), oldT = DM.duration;
+      vars.forEach(([i, k], c) => {
+        const du = -J[c].reduce((acc, v, j) => acc + v * z[j], 0);
+        if (k === 'T') DM.duration = Math.round(Math.max(T_MIN, Math.min(T_MAX, DM.duration + du * T_SCALE)) / H) * H;
+        else segs[i][k] = Math.max(lo(k), Math.min(1, segs[i][k] + du));
+      });
+      const trialCache = [], rt = newtonRun(y0, segs, 0, trialCache); sims++;
+      if (norm2(rt) < norm2(r)) { r = rt; cache = trialCache; lambda /= 3; accepted = true; }
+      else { segs.forEach((s, i) => Object.assign(s, old[i])); DM.duration = oldT; lambda *= 4; }
+    }
+    if (!accepted) break;
+    if (!OPT.noYield) {
+      $('optStatus').textContent = `Newton · iteration ${it + 1} · |r| ${Math.sqrt(norm2(r)).toFixed(4)}` +
+        `${freeT ? ` · duration ${DM.duration.toFixed(2)} s` : ''} · ${sims} simulations`;
+      await new Promise(res => setTimeout(res, 0));
+    }
+  }
+  return { iters: it, r0, r1: Math.sqrt(norm2(r)), sims, T0, T1: DM.duration };
+}
+
+// time until an unpowered fall from y0 touches the ground
+function freeFallTime(y0) {
+  let y = y0.slice(); y[6] = 0;
+  let t = 0;
+  for (let i = 0; i < 4000 && !hullPoints(y).some(p => p[1] <= 0); i++) { y = rk4(y, [0, y[7]], 0.05); t += 0.05; }
+  return t;
+}
+
+// Duration search (outer loop). Propellant grows with the duration (hovering
+// costs ~0.8 t/s), so the best catch is near the shortest feasible duration.
+// Near that edge a fresh search at one duration can fail while its neighbours
+// succeed (Newton is local and each coarse start differs), so feasibility is
+// found by continuation, not by assuming a clean threshold:
+//   1. fresh searches from 1.25x the free-fall time up in 1 s steps, until
+//      3 catches (or 4x the free-fall time)
+//   2. continuation down from the shortest catch in 0.25 s steps: Newton
+//      warm started from the previous solution; when that fails, a fresh
+//      search at the same duration; stop after 2 durations where both fail
+//   3. keep the catch with the least propellant (no catch: the smallest miss)
+async function scanDurations() {
+  if (OPT.scanning) { OPT.scanStop = true; OPT.stop = true; return; }
+  OPT.scanning = true; OPT.scanStop = false; $('optScan').textContent = 'Stop scan';
+  D = derived(P);
+  const y0 = nominalY0($('scenario').value), ff = freeFallTime(y0), t0 = performance.now();
+  const results = [];
+  const record = how => {
+    const s = DM.sim, o = s.outcome;
+    results.push({ T: DM.duration, how, win: o.win, msg: o.msg, dist: o.dist, speed: o.speed,
+      fuel: (s.y0[8] - s.states[s.outcomeK][8]) / 1e3, segs: DM.segs.map(x => ({ ...x })), level: DM.level });
+    $('optStatus').textContent = `scan ${results.length} (${how}) · ${DM.duration.toFixed(2)} s: ${o.msg}` +
+      `${o.win ? `, ${results.at(-1).fuel.toFixed(1)} t` : `, ${o.dist.toFixed(1)} m off`}`;
+    return results.at(-1);
+  };
+  const setT = T => { DM.duration = Math.round(T / H) * H; };
+  const better = (a, b) => !b || (a.win !== b.win ? a.win : a.win ? a.fuel < b.fuel : a.dist < b.dist);
+  const pickBest = () => results.reduce((best, r) => better(r, best) ? r : best, null);
+  // 1. fresh searches upward
+  for (let T = Math.ceil(1.25 * ff); T <= 4 * ff && !OPT.scanStop && results.filter(r => r.win).length < 3; T += 1) {
+    setT(T); await autoSearch(); record('search');
+  }
+  // 2. continuation downward from the shortest catch
+  const catches = results.filter(r => r.win).sort((a, b) => a.T - b.T);
+  if (catches.length) {
+    let segs = catches[0].segs, T = catches[0].T, fails = 0;
+    while (fails < 2 && T - 0.25 >= T_MIN && !OPT.scanStop) {
+      T -= 0.25; setT(T);
+      const trial = segs.map(x => ({ ...x }));
+      await newtonPolish(trial, y0);
+      DM.segs = trial; DM.level = catches[0].level; designSimulate();
+      if (record('continuation').win) { segs = trial; fails = 0; continue; }
+      await autoSearch();
+      if (record('search').win) { segs = DM.segs.map(x => ({ ...x })); fails = 0; } else fails++;
+    }
+  }
+  const best = pickBest();
+  OPT.scanning = false; $('optScan').textContent = 'Scan durations';
+  if (!best) return;
+  DM.duration = best.T; DM.segs = best.segs; DM.level = best.level; DM.sel = 0;
+  $('dmDur').value = +best.T.toFixed(2); $('dmLevel').value = DM.level;
+  designSimulate();
+  const caught = results.filter(r => r.win).map(r => r.T).sort((a, b) => a - b);
+  $('optStatus').textContent = `scan ${OPT.scanStop ? 'stopped' : 'done'} · ${results.length} durations in ` +
+    `${((performance.now() - t0) / 1000).toFixed(1)} s · ` +
+    (caught.length ? `caught at ${caught.length}, ${caught[0].toFixed(1)}–${caught.at(-1).toFixed(1)} s · ` : 'no catch · ') +
+    `best ${best.T.toFixed(1)} s: ${best.msg}, ${best.fuel.toFixed(1)} t propellant`;
+  OPT.scanResults = results;
+  return { best, results };
+}
+
+// "Newton" button: refine whatever is in the design now
+async function newtonOnDesign() {
+  if (OPT.running) return;
+  OPT.running = true; OPT.stop = false;
+  D = derived(P);
+  const t0 = performance.now();
+  const res = await newtonPolish(DM.segs, nominalY0($('scenario').value), 20, $('optFreeT').checked);
+  OPT.running = false;
+  $('dmDur').value = +DM.duration.toFixed(2);
+  designSimulate();
+  $('optStatus').textContent = `Newton · ${res.iters} iterations · |r| ${res.r0.toFixed(3)} → ${res.r1.toFixed(4)} · ` +
+    `${res.T1 !== res.T0 ? `duration ${res.T0.toFixed(2)} → ${res.T1.toFixed(2)} s · ` : ''}` +
+    `${res.sims} simulations · ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+  return res;
+}
+
+function checkContacts(prev, y) {
+  S.cpt.update(y);
+  const r = withCheckpoints(contactOutcome(prev, y), S.cpt);
+  if (r) finish(r.win, r.msg, y);
+}
+
+function withCheckpoints(r, cpt) {
+  const why = r && r.win && cpt.refusal();
+  return why ? { win: false, msg: why } : r;
+}
+
+// pure contact test for one step prev -> y: { win, msg } or null
+function contactOutcome(prev, y) {
+  // The body passes between the two arms; only the hardpoints can touch them.
+  const hp0 = hardpoint(prev), hp1 = hardpoint(y);
+  if (hp0[1] >= ARM.y && hp1[1] < ARM.y && onArms(hp1[0])) {
+    if (criteria(y).every(k => k.ok)) return { win: true, msg: 'Caught by the chopsticks!' };
+    return { win: false, msg: 'Hard impact on the arms' };
+  }
+  if (hp1[1] < ARM.y && hp1[1] > ARM.y - ARM.thick && onArms(hp1[0]))
+    return { win: false, msg: 'Hardpoints struck the arm from the side' };
+  for (const [px, py] of hullPoints(y)) {
+    if (py <= 0) return { win: false, msg: 'Ground impact' };
+    if (px >= TOWER.x0 && px <= TOWER.x1 && py <= TOWER.h) return { win: false, msg: 'Hit the tower' };
+  }
+  if (Math.abs(y[0]) > 8000 || y[1] > 8000) return { win: false, msg: 'Lost — left the range' };
+  return null;
+}
+
+// Run the game model offline: same integrator, step and quantized controls as a
+// flight, so a design flown later as a replay base retraces it exactly.
+// uAt(k, y) -> [T, delta]. Returns { y0, u: [...], states: [...], outcome, outcomeK }.
+// throughContacts: keep integrating after the outcome as if nothing was hit
+// (the design view shows how far the path would still reach); outcomeK is the
+// index in states where the outcome happened (the end, if there was none).
+function simulate(y0, uAt, nSteps, throughContacts = false) {
+  let y = y0.slice(), outcome = null, outcomeK = -1;
+  const u = [], states = [], cpt = cpTracker();
+  for (let k = 0; k < nSteps && (!outcome || throughContacts); k++) {
+    const uk = decodeU(quantU(uAt(k, y)));
+    const next = integrate(y, uk, H);
+    u.push(uk); states.push(next);
+    if (!outcome) {
+      cpt.update(next);
+      const r = withCheckpoints(contactOutcome(y, next), cpt);
+      if (r) { outcome = { ...r, ...scoreOf(next) }; outcomeK = k; }
+    }
+    y = next;
+  }
+  if (outcomeK < 0) outcomeK = states.length - 1;
+  return { y0: y0.slice(), u, states, outcome, outcomeK, cp: cpt.st };
+}
+
+// deterministic start of a scenario (no random spread), free fall aimed short
+function nominalY0(scName) {
+  const sc = SCENARIOS[scName];
+  const y0 = [sc.x, sc.y, 0, sc.vy, sc.thDeg * Math.PI / 180, sc.om, sc.engine ? 0.5 * D.Tmax : 0, 0, D.m0];
+  y0[2] = aimVx(y0, SAFE_IMPACT);
+  return y0;
+}
+
+const onArms = x => x >= ARM.x0 && x <= ARM.x1;
+
+// x offset is reported relative to the ideal spot; anywhere on the arms is a valid catch
+function criteria(y) {
+  const deg = 180 / Math.PI, hp = hardpoint(y);
+  const dx = hp[0] - CATCH.x;
+  return [
+    { name: `x off ${dx.toFixed(1)} m`, ok: onArms(hp[0]) },
+    { name: `vx ${y[2].toFixed(1)}`, ok: Math.abs(y[2]) <= CATCH.maxVx },
+    { name: `vy ${y[3].toFixed(1)}`, ok: Math.abs(y[3]) <= CATCH.maxVy },
+    { name: `θ ${(y[4] * deg).toFixed(1)}°`, ok: Math.abs(y[4] * deg) <= CATCH.maxTh },
+    { name: `ω ${(y[5] * deg).toFixed(1)}°/s`, ok: Math.abs(y[5] * deg) <= CATCH.maxOm },
+  ];
+}
+
+function finish(win, msg, y) {
+  const sc = scoreOf(y);
+  S.outcome = { win, msg, ...sc };
+  const c = criteria(y), used = (D.m0 - y[8]) / 1e3;
+  $('banner').className = 'panel ' + (win ? 'win' : 'lose');
+  $('bannerTitle').textContent = msg;
+  $('bannerBody').innerHTML =
+    `<div style="font-size:18px; margin-bottom:4px">score ${sc.score.toFixed(1)}</div>` +
+    `<span class="k">${sc.dist.toFixed(1)} m from the ideal spot · ${sc.speed.toFixed(1)} m/s</span><br>` +
+    `t = ${S.t.toFixed(1)} s · propellant used ${used.toFixed(1)} t<br>` +
+    c.map(k => `<span class="crit ${k.ok ? 'ok' : 'bad'}">${k.name}</span>`).join(' &nbsp; ');
+  $('banner').style.display = 'block';
+  if (!win) rumble(700, 1, 1); else rumble(250, 0.4, 0.2);
+  S.engineOn = false;
+}
+
+// Prediction with the full dynamics, continuing with the current thrust command
+// but the gimbal centred (state and command set to zero). It keeps the current
+// rotation rate and the linear acceleration from thrust, gravity and drag, but
+// no gimbal-induced angular acceleration, so it doesn't swing wildly with every
+// stick twitch. Also yields the pose for the ghost booster.
+function predictControlled() {
+  const horizon = parseFloat($('predHorizon').value) || 5, ghostT = parseFloat($('ghostT').value) || 1;
+  const h = 2 * H, n = Math.round(horizon / h);
+  const u = [commands()[0], 0];
+  let y = S.y.slice(), ghost = null;
+  y[7] = 0;
+  const pts = [[y[0], y[1], y[4]]];
+  for (let j = 1; j <= n && y[1] > 0; j++) {
+    y = rk4(y, u, h);
+    pts.push([y[0], y[1], y[4]]);
+    if (!ghost && j * h >= ghostT - 1e-9) ghost = [y[0], y[1], y[4], y[7]];
+  }
+  S.predCtl = pts; S.ghost = ghost; S.predStep = h;
+}
+
+// Ballistic (engine-off) prediction, using the same dynamics with RK4
+function predict() {
+  let y = S.y.slice(); y[6] = 0;
+  const pts = [], h = 0.1;
+  for (let i = 0; i < 400 && y[1] > 0; i++) {
+    y = rk4(y, [0, y[7]], h);
+    if (i % 2 === 0) pts.push([y[0], y[1]]);
+  }
+  S.pred = pts;
+}
+
+// ============================================================================
+// Input: Gamepad API + keyboard
+// ============================================================================
+const keys = new Set();
+const btnPrev = [];
+const input = {
+  source: 'keyboard', pad: null, throttleRate: 0.5, ly: 0, rx: 0,
+  corrThr: 0,  // throttle correction in replay mode, -1..1 (stick deflection, center = none)
+  throttle() {
+    if (this.source === 'gamepad' && $('thrMode').value === 'abs') return (1 - this.ly) / 2;
+    return this.throttleRate;
+  },
+  gimbal() { return this.rx; },
+};
+const dz = v => Math.abs(v) < 0.08 ? 0 : (v - Math.sign(v) * 0.08) / 0.92;
+
+function pollInput(dt) {
+  const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
+  const gp = pads[0] || null;
+  input.pad = gp;
+  let kbThr = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
+  let kbGim = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
+  if (kbThr || kbGim) input.source = 'keyboard';
+
+  if (gp) {
+    const ly = dz(gp.axes[1] || 0), rx = dz(gp.axes[2] || 0);
+    if (ly || rx || gp.buttons.some(b => b.pressed)) input.source = 'gamepad';
+    // standard mapping: 0 A, 1 B, 2 X, 3 Y, 8 Back/View, 9 Start, 12/13 D-pad up/down
+    const pressed = i => gp.buttons[i] && gp.buttons[i].pressed && !btnPrev[i];
+    if (LIST.open) {
+      if (pressed(12)) listMove(-1);
+      if (pressed(13)) listMove(1);
+      if (pressed(0)) listActivate();
+      else if (pressed(1)) listDelete();
+      else if (pressed(8)) closeList();
+    } else if (DM.on) {                             // design mode: save the design like "Fly it"
+      if (pressed(1)) flyDesign(false);             // B save over the base
+      if (pressed(2)) flyDesign(true);              // X save as a new entry
+    } else {
+      if (pressed(0)) restartCorrection();          // A
+      if (pressed(1)) saveAndReplay(false);         // B save over the base
+      if (pressed(2)) saveAndReplay(true);          // X save as a new entry
+      if (pressed(3)) startOver();                  // Y free flight
+      if (pressed(8)) openList();                   // Select / Back
+      if (pressed(9)) togglePause();                // Start
+      if (pressed(10)) engineOrTakeOver();          // L3: take over, then engine on/off
+      if (pressed(11)) restartCorrection(true);     // R3: restart taken over
+    }
+    gp.buttons.forEach((b, i) => btnPrev[i] = b.pressed);
+    if (input.source === 'gamepad') {
+      input.ly = ly; input.rx = rx; input.corrThr = -ly;
+      if ($('thrMode').value === 'rate') input.throttleRate = clamp01(input.throttleRate - ly * 0.6 * dt);
+      else input.throttleRate = (1 - ly) / 2;
+    }
+  }
+  if (input.source === 'keyboard') {
+    input.throttleRate = clamp01(input.throttleRate + kbThr * 0.6 * dt);
+    input.rx = kbGim; input.ly = 1 - 2 * input.throttleRate;
+    input.corrThr = kbThr;
+  }
+}
+const clamp01 = v => Math.max(0, Math.min(1, v));
+
+function toggleEngine() {
+  if (S.outcome || S.replaying) return;   // replay: engine on/off follows the recording
+  S.engineOn = !S.engineOn && S.y[8] > D.mDry;
+}
+// stick click during replay: stop replaying, the sticks become the controls
+// for the rest of this flight (continuing from the current throttle)
+function takeOver() {
+  if (!S.replaying || S.outcome) return;
+  const u = commands();
+  S.replaying = false; S.takeoverAt = S.t;
+  S.engineOn = u[0] > 0;
+  input.throttleRate = S.engineOn ? u[0] / D.Tmax : 0.5;
+  rumble(120, 0.3, 0.3);
+}
+function togglePause() { if (!S.outcome) S.paused = !S.paused; }
+
+let lastRumble = 0;
+function rumble(ms, strong, weak) {
+  const gp = input.pad;
+  if (!$('rumble').checked || !gp || !gp.vibrationActuator) return;
+  try { gp.vibrationActuator.playEffect('dual-rumble', { duration: ms, strongMagnitude: strong, weakMagnitude: weak }); } catch (e) {}
+}
+
+addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  if (DM.on) {                       // design mode: leave it, or save the design like "Fly it"
+    if (e.code === 'KeyM' || e.code === 'Escape') exitDesign();
+    if (e.code === 'KeyF') flyDesign(false);
+    if (e.code === 'KeyN') flyDesign(true);
+    return;
+  }
+  if (e.code === 'KeyM' && !LIST.open) return enterDesign();
+  if (LIST.open) {
+    if (e.code === 'ArrowUp') listMove(-1);
+    if (e.code === 'ArrowDown') listMove(1);
+    if (e.code === 'Enter') listActivate();
+    if (e.code === 'Delete' || e.code === 'Backspace') listDelete();
+    if (e.code === 'Escape' || e.code === 'KeyL') closeList();
+    e.preventDefault();
+    return;
+  }
+  keys.add(e.code);
+  if (e.code === 'Space') { engineOrTakeOver(); e.preventDefault(); }
+  if (e.code === 'KeyQ') restartCorrection(true);
+  if (e.code === 'Enter') { restartCorrection(); e.preventDefault(); }
+  if (e.code === 'KeyR') startOver();
+  if (e.code === 'KeyF') saveAndReplay(false);
+  if (e.code === 'KeyN') saveAndReplay(true);
+  if (e.code === 'KeyL') openList();
+  if (e.code === 'KeyP') togglePause();
+});
+addEventListener('keyup', e => keys.delete(e.code));
+addEventListener('blur', () => keys.clear());
+
+// ============================================================================
+// Rendering
+// ============================================================================
+const $ = id => document.getElementById(id);
+const cv = $('view'), ctx = cv.getContext('2d');
+const cam = { x: 400, y: 300, s: 0.6 };
+let VW = 0, VH = 0, DPR = 1;
+function resize() {
+  DPR = devicePixelRatio || 1;
+  VW = innerWidth; VH = innerHeight;
+  cv.width = VW * DPR; cv.height = VH * DPR;
+}
+addEventListener('resize', resize);
+
+const sx = x => (x - cam.x) * cam.s + VW / 2;
+const sy = y => VH / 2 - (y - cam.y) * cam.s;
+
+function updateCamera(dt) {
+  let minX = TOWER.x0 - 30, maxX = ARM.x1 + 60, maxY = TOWER.h + 40, minY = 0;
+  const run = LIST.open && RUNS[LIST.sel];
+  // list open: frame the selected recording; design: the rest of the designed
+  // path from the selected segment on (also beyond an impact and below ground),
+  // so working near the tower zooms in on it
+  let pts = [S.y];
+  if (DM.on && DM.sim) {
+    const all = [DM.sim.y0, ...DM.sim.states], k0 = Math.min(all.length - 1, Math.round(DM.sel * segSteps()));
+    pts = all.filter((_, i) => i >= k0 && (i - k0) % 10 === 0).concat([all[all.length - 1]]);
+  } else if (run) pts = run.traj;
+  for (const [bx, by] of pts) {
+    minX = Math.min(minX, bx - 70); maxX = Math.max(maxX, bx + 70);
+    maxY = Math.max(maxY, by + 70); minY = Math.min(minY, by - 50);
+  }
+  // px reserved under the lowest point: design panel or recordings list sit below the scene
+  const ground = DM.on ? $('design').offsetHeight + 60 : LIST.open ? $('runs').offsetHeight + 60 : 50;
+  const sT = Math.min(5, (VW - 40) / (maxX - minX), (VH - ground - 40) / (maxY - minY));
+  const k = 1 - Math.exp(-dt * 2.5);
+  cam.s += (sT - cam.s) * k;
+  cam.x += ((minX + maxX) / 2 - cam.x) * k;
+  cam.y = minY + (VH / 2 - ground) / cam.s; // keep the lowest point anchored near the bottom
+}
+
+function draw() {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const alt = Math.max(0, S.y[1]);
+  const sky = ctx.createLinearGradient(0, 0, 0, VH);
+  sky.addColorStop(0, alt > 1500 ? '#050a1a' : '#0d1a3a');
+  sky.addColorStop(1, '#2b4a7a');
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, VW, VH);
+
+  // ground
+  ctx.fillStyle = '#2a2d26'; ctx.fillRect(0, sy(0), VW, VH - sy(0));
+  ctx.strokeStyle = '#5b5f4c'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(0, sy(0)); ctx.lineTo(VW, sy(0)); ctx.stroke();
+
+  // altitude ticks
+  ctx.fillStyle = 'rgba(200,215,255,0.35)'; ctx.font = '11px ui-monospace, monospace';
+  const tick = niceStep(80 / cam.s);
+  for (let h = tick; sy(h) > 0; h += tick) {
+    ctx.fillRect(VW - 30, sy(h), 10, 1); ctx.fillText(h + ' m', VW - 75, sy(h) + 4);
+  }
+
+  drawTower();
+  drawCheckpoints(DM.on ? DM.sim && DM.sim.cp : S.cpt.st);
+  if (DM.on) return drawDesign();
+
+  // prediction and trail
+  if ($('showPred').checked && S.pred.length) {
+    ctx.setLineDash([4, 6]); ctx.strokeStyle = 'rgba(251,191,36,0.55)'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(sx(S.y[0]), sy(S.y[1]));
+    for (const [x, y] of S.pred) ctx.lineTo(sx(x), sy(y));
+    ctx.stroke(); ctx.setLineDash([]);
+  }
+  if (LIST.open) drawRecordings();
+  else if (S.ref) drawReference();
+  if (S.trail.length > 1) {
+    ctx.strokeStyle = 'rgba(147,197,253,0.4)'; ctx.lineWidth = 1.5; ctx.beginPath();
+    S.trail.forEach(([x, y], i) => i ? ctx.lineTo(sx(x), sy(y)) : ctx.moveTo(sx(x), sy(y)));
+    ctx.stroke();
+  }
+  if ($('showCtl').checked && S.predCtl && !S.outcome && !LIST.open) drawPrediction();
+  if (START && !LIST.open) drawStartMarker();
+
+  drawBooster();
+  if ($('showInd').checked) drawIndicators();
+  if (S.paused) {
+    ctx.fillStyle = 'rgba(255,255,255,0.8)'; ctx.font = 'bold 22px ui-monospace, monospace';
+    ctx.textAlign = 'center'; ctx.fillText('PAUSED', VW / 2, 40); ctx.textAlign = 'left';
+  }
+  ctx.textAlign = 'center'; ctx.font = 'bold 16px ui-monospace, monospace';
+  if (S.outcome && S.scrubK != null) {
+    ctx.fillStyle = '#fbbf24';
+    ctx.fillText(`⏪ ${S.t.toFixed(2)} s / ${(S.history.length * H).toFixed(2)} s`, VW / 2, 40);
+    ctx.font = '12px ui-monospace, monospace'; ctx.fillStyle = 'rgba(255,255,255,0.8)';
+    ctx.fillText('right stick → back · ← forward · A restart from here · R3 same, taken over', VW / 2, 60);
+  } else if (S.outcome) {
+    ctx.font = '12px ui-monospace, monospace'; ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.fillText('right stick → to rewind and pick a restart time', VW / 2, 40);
+  }
+  ctx.textAlign = 'left';
+}
+
+// design mode: the simulated path, segment boundaries with the body axis and
+// a booster outline, the selected segment in yellow, the booster at the end
+function drawDesign() {
+  const sim = DM.sim; if (!sim) return;
+  // search model halves: forward (cyan), backward from the catch (magenta), gap (red)
+  const half = (pts, color) => {
+    if (!pts || !pts.length) return;
+    ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.setLineDash([6, 4]); ctx.beginPath();
+    pts.forEach(([x, y], i) => i ? ctx.lineTo(sx(x), sy(y)) : ctx.moveTo(sx(x), sy(y)));
+    ctx.stroke(); ctx.setLineDash([]);
+  };
+  half(OPT.fwd, '#22d3ee'); half(OPT.bwd, '#e879f9');
+  if (OPT.gapA) {
+    ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 2; ctx.beginPath();
+    ctx.moveTo(sx(OPT.gapA[0]), sy(OPT.gapA[1])); ctx.lineTo(sx(OPT.gapB[0]), sy(OPT.gapB[1])); ctx.stroke();
+  }
+  // the path runs through contacts: solid up to the outcome, dashed and fainter after it
+  const pts = [sim.y0, ...sim.states], per = segSteps(), ki = sim.outcomeK + 1;
+  const stroke = (a, b) => {
+    if (b <= a) return;
+    ctx.beginPath(); ctx.moveTo(sx(pts[a][0]), sy(pts[a][1]));
+    for (let k = a + 2; k < b; k += 2) ctx.lineTo(sx(pts[k][0]), sy(pts[k][1]));
+    ctx.lineTo(sx(pts[b][0]), sy(pts[b][1])); ctx.stroke();
+  };
+  for (let i = 0; i < DM.segs.length; i++) {
+    const a = Math.round(i * per), b = Math.min(pts.length - 1, Math.round((i + 1) * per));
+    if (a >= pts.length - 1) break;
+    ctx.strokeStyle = i === DM.sel ? '#fbbf24' : i % 2 ? '#a5f3fc' : '#ffffff';
+    ctx.lineWidth = i === DM.sel ? 3.5 : 2;
+    stroke(a, Math.min(b, ki));
+    ctx.globalAlpha = 0.55; ctx.setLineDash([7, 5]); stroke(Math.max(a, ki), b);
+    ctx.globalAlpha = 1; ctx.setLineDash([]);
+  }
+  drawRotationTicks(pts, per);
+  for (let i = 0; i <= DM.segs.length; i++) {
+    const k = Math.round(i * per); if (k >= pts.length) break;
+    drawOutline(pts[k], i === DM.sel ? '#fbbf24' : 'rgba(196,181,253,0.8)');
+  }
+  const saved = S.y; S.y = pts[pts.length - 1]; drawBooster(); S.y = saved;
+  // the outcome where it happens: outline, marker and message
+  const o = sim.outcome, e = pts[ki], col = o.win ? '#4ade80' : o.partial ? '#fbbf24' : '#f87171';
+  if (!o.partial) drawOutline(e, col);
+  const X = sx(e[0]), Y = sy(e[1]);
+  ctx.strokeStyle = col; ctx.lineWidth = 3; ctx.beginPath();
+  if (o.win) { ctx.moveTo(X - 7, Y); ctx.lineTo(X - 2, Y + 6); ctx.lineTo(X + 8, Y - 7); }
+  else if (!o.partial) { ctx.moveTo(X - 7, Y - 7); ctx.lineTo(X + 7, Y + 7); ctx.moveTo(X + 7, Y - 7); ctx.lineTo(X - 7, Y + 7); }
+  ctx.stroke();
+  ctx.fillStyle = col; ctx.font = 'bold 13px ui-monospace, monospace';
+  ctx.fillText(o.msg, X + 14, Y - 10);
+}
+
+// body-axis ticks along the design path, evenly spaced in time (4 per segment,
+// at least 0.25 s apart): the change of angle from tick to tick shows the
+// rotation rate. Colour: grey when nearly still, red rotating left (CCW),
+// blue rotating right (CW), stronger with |ω| (full at 10°/s); a dot marks the nose end.
+function drawRotationTicks(pts, per) {
+  const every = Math.max(Math.round(0.25 / H), Math.round(per / 4));
+  const half = Math.max(0.3 * P.L * cam.s, 16), selA = Math.round(DM.sel * per), selB = Math.round((DM.sel + 1) * per);
+  for (let k = every; k < pts.length - 1; k += every) {
+    const y = pts[k], om = y[5] * 180 / Math.PI;
+    const a = Math.min(1, Math.abs(om) / 10);
+    ctx.strokeStyle = k >= selA && k <= selB ? '#fbbf24'
+      : Math.abs(om) < 0.5 ? 'rgba(203,213,225,0.7)'
+      : om > 0 ? `rgba(248,113,113,${0.45 + 0.55 * a})` : `rgba(96,165,250,${0.45 + 0.55 * a})`;
+    const dx = -Math.sin(y[4]) * half, dy = -Math.cos(y[4]) * half;   // screen-space body axis
+    const X = sx(y[0]), Y = sy(y[1]);
+    ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(X - dx, Y - dy); ctx.lineTo(X + dx, Y + dy); ctx.stroke();
+    ctx.fillStyle = ctx.strokeStyle; ctx.beginPath(); ctx.arc(X + dx, Y + dy, 3, 0, 2 * Math.PI); ctx.fill();
+  }
+}
+
+function drawOutline(y, color) {
+  ctx.save();
+  ctx.translate(sx(y[0]), sy(y[1])); ctx.scale(cam.s, -cam.s); ctx.rotate(y[4]);
+  ctx.strokeStyle = color; ctx.lineWidth = 1.5 / cam.s;
+  ctx.strokeRect(-P.W / 2, -P.L / 2, P.W, P.L);
+  ctx.beginPath(); ctx.moveTo(-P.W / 2, P.L / 2); ctx.lineTo(0, P.L / 2 + P.W * 0.6); ctx.lineTo(P.W / 2, P.L / 2); ctx.stroke();
+  ctx.restore();
+}
+
+// checkpoints: white = pending, green = passed, red = failed / missed
+function drawCheckpoints(st) {
+  CHECKPOINTS.forEach((c, i) => {
+    const s = st && st[i] ? st[i].s : 'pending';
+    const col = s === 'passed' ? '#4ade80' : s === 'failed' ? '#f87171' : '#e2e8f0';
+    ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.setLineDash(c.safe ? [] : [6, 5]);
+    ctx.beginPath(); ctx.arc(sx(c.x), sy(c.y), Math.max(4, c.r * cam.s), 0, 2 * Math.PI); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = col; ctx.font = 'bold 12px ui-monospace, monospace';
+    const X = sx(c.x) + c.r * cam.s + 6, Y = sy(c.y);
+    ctx.fillText(`#${i + 1}${c.safe ? ' SAFETY' : ''}`, X, Y - 6);
+    ctx.font = '11px ui-monospace, monospace';
+    ctx.fillText(`vx ${c.vxMin}…${c.vxMax} · vy ${c.vyMin}…${c.vyMax}${c.safe ? ` · fall ≥ ${c.safeDist} m off` : ''}`, X, Y + 8);
+    if (st && st[i] && st[i].why) ctx.fillText(st[i].why, X, Y + 21);
+  });
+}
+
+// chosen restart point on the path
+function drawStartMarker() {
+  const [x, y] = START.pos, X = sx(x), Y = sy(y);
+  ctx.fillStyle = '#fbbf24'; ctx.strokeStyle = '#111'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(X, Y - 7); ctx.lineTo(X + 7, Y); ctx.lineTo(X, Y + 7); ctx.lineTo(X - 7, Y); ctx.closePath();
+  ctx.fill(); ctx.stroke();
+  ctx.font = '11px ui-monospace, monospace';
+  ctx.fillText(`start ${(START.u.length * H).toFixed(1)} s`, X + 10, Y + 4);
+}
+
+// held-controls prediction: path, body-axis ticks every second, ghost booster
+function drawPrediction() {
+  const pts = S.predCtl, perSec = Math.round(1 / S.predStep), C = '#22d3ee';
+  ctx.strokeStyle = C; ctx.lineWidth = 2; ctx.beginPath();
+  pts.forEach(([x, y], i) => i ? ctx.lineTo(sx(x), sy(y)) : ctx.moveTo(sx(x), sy(y)));
+  ctx.stroke();
+  const half = Math.max(0.3 * P.L * cam.s, 10);
+  ctx.lineWidth = 2; ctx.beginPath();
+  for (let i = perSec; i < pts.length; i += perSec) {
+    const [x, y, th] = pts[i], dx = -Math.sin(th) * half, dy = -Math.cos(th) * half;  // screen-space body axis
+    ctx.moveTo(sx(x) - dx, sy(y) - dy); ctx.lineTo(sx(x) + dx, sy(y) + dy);
+  }
+  ctx.stroke();
+  if (!S.ghost) return;
+  const [gx, gy, gth, gdl] = S.ghost, L = P.L, W = P.W;
+  ctx.save();
+  ctx.translate(sx(gx), sy(gy)); ctx.scale(cam.s, -cam.s); ctx.rotate(gth);
+  ctx.strokeStyle = C; ctx.fillStyle = 'rgba(34,211,238,0.15)'; ctx.lineWidth = 1.5 / cam.s;
+  ctx.fillRect(-W / 2, -L / 2, W, L); ctx.strokeRect(-W / 2, -L / 2, W, L);
+  ctx.beginPath(); ctx.moveTo(-W / 2, L / 2); ctx.lineTo(0, L / 2 + W * 0.6); ctx.lineTo(W / 2, L / 2); ctx.stroke(); // nose marker
+  ctx.translate(0, -L / 2); ctx.rotate(gdl);                                                                       // gimballed nozzle
+  ctx.beginPath(); ctx.moveTo(-1.6, 0); ctx.lineTo(-2.6, -3.5); ctx.lineTo(2.6, -3.5); ctx.lineTo(1.6, 0); ctx.stroke();
+  ctx.restore();
+}
+
+function drawRunPath(run, color, width) {
+  const tr = run.traj, last = tr[tr.length - 1];
+  ctx.strokeStyle = color; ctx.lineWidth = width; ctx.beginPath();
+  tr.forEach(([x, y], i) => { if (i % 2 && i !== tr.length - 1) return; i ? ctx.lineTo(sx(x), sy(y)) : ctx.moveTo(sx(x), sy(y)); });
+  ctx.stroke();
+  const o = run.outcome;
+  ctx.fillStyle = o.win ? '#4ade80' : o.partial ? '#fbbf24' : '#f87171';
+  ctx.font = 'bold 14px ui-monospace, monospace'; ctx.textAlign = 'center';
+  ctx.fillText(o.win ? '✓' : o.partial ? '●' : '✕', sx(last[0]), sy(last[1]) + 5); ctx.textAlign = 'left';
+}
+
+// list open: all recordings, the active base in violet, the selected one in white
+function drawRecordings() {
+  RUNS.forEach((r, i) => { if (i !== LIST.sel && r.id !== REPLAY_ID) drawRunPath(r, 'rgba(167,139,250,0.25)', 1); });
+  const act = runById(REPLAY_ID), sel = RUNS[LIST.sel];
+  if (act && act !== sel) drawRunPath(act, 'rgba(167,139,250,0.9)', 2);
+  if (sel) drawRunPath(sel, '#ffffff', 2.5);
+}
+
+// replay base: full path plus a ghost outline where it was at the current step
+function drawReference() {
+  const tr = S.ref.traj;
+  drawRunPath(S.ref, 'rgba(167,139,250,0.7)', 2);
+  const [gx, gy, gth] = tr[Math.min(Math.floor(S.history.length / TRAJ_EVERY), tr.length - 1)];
+  ctx.save();
+  ctx.translate(sx(gx), sy(gy)); ctx.scale(cam.s, -cam.s); ctx.rotate(gth);
+  ctx.strokeStyle = 'rgba(167,139,250,0.9)'; ctx.lineWidth = 1.5 / cam.s;
+  ctx.setLineDash([4 / cam.s, 3 / cam.s]);
+  ctx.strokeRect(-P.W / 2, -P.L / 2, P.W, P.L);
+  ctx.restore();
+}
+
+function niceStep(raw) {
+  const p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
+  return (f < 2 ? 2 : f < 5 ? 5 : 10) * p;
+}
+
+function drawTower() {
+  const s = cam.s;
+  // lattice tower
+  ctx.strokeStyle = '#7a8296'; ctx.lineWidth = Math.max(1, 0.5 * s);
+  ctx.fillStyle = 'rgba(60,66,82,0.6)';
+  ctx.fillRect(sx(TOWER.x0), sy(TOWER.h), (TOWER.x1 - TOWER.x0) * s, TOWER.h * s);
+  ctx.strokeRect(sx(TOWER.x0), sy(TOWER.h), (TOWER.x1 - TOWER.x0) * s, TOWER.h * s);
+  ctx.beginPath();
+  for (let h = 0; h < TOWER.h; h += 12) {
+    ctx.moveTo(sx(TOWER.x0), sy(h)); ctx.lineTo(sx(TOWER.x1), sy(h + 12));
+    ctx.moveTo(sx(TOWER.x1), sy(h)); ctx.lineTo(sx(TOWER.x0), sy(h + 12));
+    ctx.moveTo(sx(TOWER.x0), sy(h)); ctx.lineTo(sx(TOWER.x1), sy(h));
+  }
+  ctx.stroke();
+  // lightning rod
+  ctx.beginPath(); ctx.moveTo(sx(-12), sy(TOWER.h)); ctx.lineTo(sx(-12), sy(TOWER.h + 15)); ctx.stroke();
+
+  // chopsticks (back arm offset to suggest depth) + carriage
+  ctx.fillStyle = '#4b5263'; ctx.fillRect(sx(TOWER.x1 - 2), sy(ARM.y + 6), 4 * s, 12 * s);
+  ctx.fillStyle = '#5c6478';
+  ctx.fillRect(sx(ARM.x0), sy(ARM.y) - 2 * s, (ARM.x1 - ARM.x0) * s, ARM.thick * s);
+  ctx.fillStyle = '#9aa3b8';
+  ctx.fillRect(sx(ARM.x0), sy(ARM.y), (ARM.x1 - ARM.x0) * s, ARM.thick * s);
+  ctx.strokeStyle = '#c3cadb'; ctx.lineWidth = 1; ctx.beginPath();
+  for (let x = ARM.x0; x < ARM.x1; x += 4) {
+    ctx.moveTo(sx(x), sy(ARM.y)); ctx.lineTo(sx(x + 4), sy(ARM.y - ARM.thick));
+  }
+  ctx.stroke();
+
+  // catch window
+  const inWin = Math.abs(hardpoint(S.y)[0] - CATCH.x) <= CATCH.tolX;
+  ctx.fillStyle = inWin ? 'rgba(74,222,128,0.35)' : 'rgba(74,222,128,0.15)';
+  ctx.fillRect(sx(CATCH.x - CATCH.tolX), sy(ARM.y + 30), 2 * CATCH.tolX * s, 30 * s);
+  ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 1.5; ctx.beginPath();
+  ctx.moveTo(sx(CATCH.x), sy(ARM.y + 34)); ctx.lineTo(sx(CATCH.x), sy(ARM.y + 1)); ctx.stroke();
+}
+
+function drawBooster() {
+  const [x, y, , , th, , T, dl] = S.y, s = cam.s, L = P.L, W = P.W;
+  ctx.save();
+  ctx.translate(sx(x), sy(y));
+  ctx.scale(s, -s);           // world-like frame (y up, meters)
+  ctx.rotate(th);
+  const lw = 1 / s;
+
+  // flame
+  if (T > 1e3 && (!S.outcome || S.scrubK != null)) {
+    ctx.save(); ctx.translate(0, -L / 2); ctx.rotate(dl);
+    const f = T / D.Tmax, len = 8 + 45 * f * (0.9 + 0.2 * Math.random());
+    const gr = ctx.createLinearGradient(0, -3, 0, -3 - len);
+    gr.addColorStop(0, 'rgba(255,255,230,0.95)'); gr.addColorStop(0.3, 'rgba(255,170,60,0.85)');
+    gr.addColorStop(1, 'rgba(255,60,20,0)');
+    ctx.fillStyle = gr; ctx.beginPath();
+    ctx.moveTo(-2.4, -3); ctx.quadraticCurveTo(-4 - 3 * f, -3 - len * 0.4, 0, -3 - len);
+    ctx.quadraticCurveTo(4 + 3 * f, -3 - len * 0.4, 2.4, -3); ctx.fill();
+    ctx.restore();
+  }
+  // nozzle (gimballed)
+  ctx.save(); ctx.translate(0, -L / 2); ctx.rotate(dl);
+  ctx.fillStyle = '#3b3f4a'; ctx.beginPath();
+  ctx.moveTo(-1.6, 0); ctx.lineTo(1.6, 0); ctx.lineTo(2.6, -3.5); ctx.lineTo(-2.6, -3.5); ctx.fill();
+  ctx.restore();
+
+  // body
+  const body = ctx.createLinearGradient(-W / 2, 0, W / 2, 0);
+  body.addColorStop(0, '#9aa1ad'); body.addColorStop(0.35, '#e8ebf0'); body.addColorStop(1, '#7c8390');
+  ctx.fillStyle = body; ctx.fillRect(-W / 2, -L / 2, W, L);
+  ctx.strokeStyle = '#555c69'; ctx.lineWidth = lw;
+  ctx.strokeRect(-W / 2, -L / 2, W, L);
+  ctx.beginPath();
+  for (let k = 1; k < 7; k++) { ctx.moveTo(-W / 2, -L / 2 + k * L / 7); ctx.lineTo(W / 2, -L / 2 + k * L / 7); }
+  ctx.stroke();
+  // soot near engine
+  ctx.fillStyle = 'rgba(40,30,25,0.35)'; ctx.fillRect(-W / 2, -L / 2, W, L * 0.18);
+  // grid fins
+  ctx.fillStyle = '#5a606c';
+  ctx.fillRect(-W / 2 - 3, L / 2 - 6, 3, 4); ctx.fillRect(W / 2, L / 2 - 6, 3, 4);
+  // hardpoints
+  ctx.fillStyle = '#fbbf24';
+  const hy = L / 2 - HARDPOINT_FROM_TOP;
+  ctx.fillRect(-W / 2 - 1.6, hy - 1, 1.6, 2); ctx.fillRect(W / 2, hy - 1, 1.6, 2);
+  // CoM marker
+  ctx.fillStyle = '#111'; ctx.beginPath(); ctx.arc(0, 0, 1.2, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+
+// ============================================================================
+// Flight indicators drawn around the booster (screen-fixed, centered on CoM)
+//   red = rate (velocity / angular velocity), blue = acceleration
+//   rings: angular rate & acceleration, arc grows from the bottom; CCW (left)
+//          rotation grows toward the right, as a point at the bottom would move
+//   square: bottom = horizontal, left = vertical; plus an axial-acceleration
+//          bar alongside the body, in booster coordinates
+//   bars use tanh scaling: linear near zero, saturating for large values;
+//   white ticks mark the catch limits
+// ============================================================================
+const IND = { vel: '#f87171', acc: '#60a5fa', track: 'rgba(255,255,255,0.12)', tick: 'rgba(255,255,255,0.85)' };
+
+function drawIndicators() {
+  const y = S.y, deg = Math.PI / 180;
+  const f = dynamics(y, commands());
+  const [ax, ay, alpha] = [f[2], f[3], f[5]];
+  const aAxial = -Math.sin(y[4]) * ax + Math.cos(y[4]) * ay;
+  const I = y[8] * (P.L * P.L + P.W * P.W) / 12;
+  const alphaMax = (P.L / 2) * D.Tmax * Math.sin(D.gimMax) / I;
+  const sc = (v, full) => Math.tanh(v / full);
+
+  const cx = sx(y[0]), cy = sy(y[1]);
+  const R1 = Math.min(Math.max(0.5 * P.L * cam.s + 14, 70), 0.4 * Math.min(VW, VH));
+  const R2 = R1 + 9, Q = R2 + 16;
+
+  ctx.save();
+  ctx.lineCap = 'butt';
+  ctx.font = '10px ui-monospace, monospace';
+
+  // ---- rings: angular velocity (red, inner) and acceleration (blue, outer)
+  const ring = (R, frac, color, limitFrac) => {
+    ctx.lineWidth = 5; ctx.strokeStyle = IND.track;
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, 2 * Math.PI); ctx.stroke();
+    if (frac) {
+      ctx.strokeStyle = color; ctx.beginPath();
+      ctx.arc(cx, cy, R, Math.PI / 2, Math.PI / 2 - frac * Math.PI, frac > 0); ctx.stroke();
+    }
+    const ticks = [0].concat(limitFrac ? [limitFrac, -limitFrac] : []);
+    ctx.strokeStyle = IND.tick; ctx.lineWidth = 1.5; ctx.beginPath();
+    for (const t of ticks) {
+      const a = Math.PI / 2 - t * Math.PI;
+      ctx.moveTo(cx + (R - 5) * Math.cos(a), cy + (R - 5) * Math.sin(a));
+      ctx.lineTo(cx + (R + 5) * Math.cos(a), cy + (R + 5) * Math.sin(a));
+    }
+    ctx.stroke();
+  };
+  const omFull = 10 * deg;
+  ring(R1, sc(y[5], omFull), IND.vel, sc(CATCH.maxOm * deg, omFull));
+  ring(R2, sc(alpha, alphaMax / 2), IND.acc, 0);
+
+  // ---- square bars: horizontal along the bottom, vertical along the left
+  const bar = (x0, y0, dx, dy, frac, color, limitFrac) => {
+    // (x0,y0) = zero point, (dx,dy) = unit direction of positive values, half-length Q
+    ctx.lineWidth = 5; ctx.strokeStyle = IND.track; ctx.beginPath();
+    ctx.moveTo(x0 - dx * Q, y0 - dy * Q); ctx.lineTo(x0 + dx * Q, y0 + dy * Q); ctx.stroke();
+    ctx.strokeStyle = color; ctx.beginPath();
+    ctx.moveTo(x0, y0); ctx.lineTo(x0 + dx * Q * frac, y0 + dy * Q * frac); ctx.stroke();
+    ctx.strokeStyle = IND.tick; ctx.lineWidth = 1.5; ctx.beginPath();
+    for (const t of [0].concat(limitFrac ? [limitFrac, -limitFrac] : [])) {
+      const px = x0 + dx * Q * t, py = y0 + dy * Q * t;
+      ctx.moveTo(px - dy * 5, py - dx * 5); ctx.lineTo(px + dy * 5, py + dx * 5);
+    }
+    ctx.stroke();
+  };
+  const vFull = 25, aFull = P.g;
+  bar(cx, cy + Q, 1, 0, sc(y[2], vFull), IND.vel, sc(CATCH.maxVx, vFull));
+  bar(cx, cy + Q + 9, 1, 0, sc(ax, aFull), IND.acc, 0);
+  bar(cx - Q, cy, 0, -1, sc(y[3], vFull), IND.vel, sc(CATCH.maxVy, vFull));
+  bar(cx - Q - 9, cy, 0, -1, sc(ay, aFull), IND.acc, 0);
+
+  // ---- values at the ends of the square sides
+  ctx.fillStyle = IND.vel; ctx.textAlign = 'left';
+  ctx.fillText(`vx ${y[2].toFixed(1)}`, cx + Q + 6, cy + Q + 3);
+  ctx.fillText(`ω ${(y[5] / deg).toFixed(1)}°/s`, cx + R2 + 6, cy + R2 * 0.75);
+  ctx.fillStyle = IND.acc;
+  ctx.fillText(`ax ${ax.toFixed(1)}`, cx + Q + 6, cy + Q + 14);
+  ctx.fillText(`α ${(alpha / deg).toFixed(1)}°/s²`, cx + R2 + 6, cy + R2 * 0.75 + 11);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = IND.vel; ctx.fillText(`vy ${y[3].toFixed(1)}`, cx - Q, cy - Q - 16);
+  ctx.fillStyle = IND.acc; ctx.fillText(`ay ${ay.toFixed(1)}`, cx - Q, cy - Q - 5);
+
+  // ---- axial acceleration along the body (booster coordinates)
+  ctx.translate(cx, cy);
+  ctx.rotate(-y[4]);
+  const off = 0.5 * P.W * cam.s + 12, half = Math.max(0.5 * P.L * cam.s, 40);
+  const fa = sc(aAxial, aFull);
+  ctx.lineWidth = 4; ctx.strokeStyle = IND.track; ctx.beginPath();
+  ctx.moveTo(off, -half); ctx.lineTo(off, half); ctx.stroke();
+  ctx.strokeStyle = IND.acc; ctx.beginPath();
+  ctx.moveTo(off, 0); ctx.lineTo(off, -fa * half); ctx.stroke();
+  ctx.strokeStyle = IND.tick; ctx.lineWidth = 1.5; ctx.beginPath();
+  ctx.moveTo(off - 5, 0); ctx.lineTo(off + 5, 0); ctx.stroke();
+  ctx.fillStyle = IND.acc; ctx.textAlign = 'left';
+  ctx.fillText(`a∥ ${aAxial.toFixed(1)}`, off + 6, -fa * half + 3);
+  ctx.restore();
+}
+
+function drawStick(id, x, y, label) {
+  const c = $(id).getContext('2d'), r = 60;
+  c.clearRect(0, 0, 140, 140);
+  c.strokeStyle = '#2a3656'; c.lineWidth = 2;
+  c.beginPath(); c.arc(70, 70, r, 0, Math.PI * 2); c.stroke();
+  c.beginPath(); c.moveTo(10, 70); c.lineTo(130, 70); c.moveTo(70, 10); c.lineTo(70, 130); c.stroke();
+  c.fillStyle = '#60a5fa'; c.beginPath(); c.arc(70 + x * r, 70 + y * r, 12, 0, Math.PI * 2); c.fill();
+}
+
+// bottom bar: always says who is flying the booster right now
+let modeBarHtml = '';
+function updateModeBar() {
+  const start = S.startK ? ` · restart point ${(S.startK * H).toFixed(1)} s` : '';
+  let cls, html;
+  if (DM.on) {
+    cls = 'design';
+    html = `<b>DESIGN MODE</b> click a segment, set it with the sliders · X/N or "Fly it" save as new, B/F save over the base · M exit`;
+  } else if (S.replaying) {
+    cls = 'correct';
+    html = `<b>CORRECTION MODE</b> replaying the base · sticks only add ±${$('corrThr').value}% throttle / ±${$('corrGim').value}% gimbal${start} · L3 take over`;
+  } else if (S.ref) {
+    cls = 'taken';
+    html = `<b>YOUR CONTROL</b> taken over from the base at ${S.takeoverAt.toFixed(1)} s${start} · A restart correcting · R3 restart taken over`;
+  } else {
+    cls = 'free';
+    html = `<b>FREE FLIGHT</b> no replay${start}${REPLAY_ID ? ' · A back to correcting the base' : ' · B / X after a catch or crash saves a base'}`;
+  }
+  html = `<span class="${cls}">${html}</span>`;
+  if (html === modeBarHtml) return;
+  modeBarHtml = html;
+  $('modeBar').className = cls;
+  $('modeBar').innerHTML = html;
+}
+
+function updateHud() {
+  updateModeBar();
+  const [x, y, vx, vy, th, om, T, dl, m] = S.y, deg = 180 / Math.PI;
+  const u = commands();
+  const rows = [
+    ['t', S.t.toFixed(1) + ' s'],
+    ['x / alt', `${x.toFixed(0)} / ${y.toFixed(0)} m`],
+    ['vx / vy', `${vx.toFixed(1)} / ${vy.toFixed(1)} m/s`],
+    ['|v|', Math.hypot(vx, vy).toFixed(1) + ' m/s'],
+    ['θ / ω', `${(th * deg).toFixed(1)}° / ${(om * deg).toFixed(1)}°/s`],
+    ['thrust', (T / 1e6).toFixed(2) + ' MN'],
+    ['T/W', (T / (m * P.g)).toFixed(2)],
+    ['mass', (m / 1e3).toFixed(1) + ' t'],
+    ['engine', S.engineOn ? '<span style="color:var(--ok)">ON</span>' : '<span style="color:var(--muted)">off</span>'],
+  ];
+  if (S.ref) {
+    const n = S.ref.u.length, k = S.history.length;
+    rows.push(['replay', `<span style="color:#a78bfa">${!S.replaying ? `taken over at ${S.takeoverAt.toFixed(1)} s`
+      : k < n ? `${(k * H).toFixed(1)} / ${(n * H).toFixed(1)} s` : 'ended – holding last'}</span>`]);
+  }
+  if (CHECKPOINTS.length) rows.push(['checkpoints', S.cpt.st.map((c, i) =>
+    `<span style="color:${c.s === 'passed' ? 'var(--ok)' : c.s === 'failed' ? 'var(--bad)' : 'var(--muted)'}">${i + 1}${c.s === 'passed' ? '✓' : c.s === 'failed' ? '✗' : '·'}</span>`).join(' ')]);
+  if (S.startK) rows.push(['restart from', `<span style="color:var(--warn)">${(S.startK * H).toFixed(1)} s</span>`]);
+  $('telemetry').innerHTML = rows.map(([k, v]) => `<div class="row"><span class="k">${k}</span><span>${v}</span></div>`).join('');
+  $('thrBar').style.cssText = `left:0;width:${100 * T / D.Tmax}%`;
+  $('thrCmd').style.left = `${100 * u[0] / D.Tmax}%`;
+  const gA = dl / D.gimMax, gC = u[1] / D.gimMax;
+  $('gimBar').style.cssText = `left:${50 + Math.min(0, gA) * 50}%;width:${Math.abs(gA) * 50}%`;
+  $('gimCmd').style.left = `${50 + gC * 50}%`;
+  $('fuelBar').style.cssText = `background:var(--warn);left:0;width:${100 * (m - D.mDry) / (D.m0 - D.mDry)}%`;
+  $('criteria').innerHTML = criteria(S.y).map(k => `<span class="crit ${k.ok ? 'ok' : 'bad'}">${k.name}</span>`).join('');
+
+  drawStick('stickL', 0, input.ly);
+  drawStick('stickR', input.rx, 0);
+  $('padStatus').innerHTML = input.pad
+    ? `<span style="color:var(--ok)">●</span> ${input.pad.id.slice(0, 40)}<br><span class="k">input: ${input.source}</span>`
+    : `<span style="color:var(--warn)">●</span> no gamepad — press a button on the controller<br><span class="k">input: keyboard</span>`;
+}
+
+// ============================================================================
+// Settings wiring, CSV export, main loop
+// ============================================================================
+function syncParamInputs() {
+  document.querySelectorAll('[data-p]').forEach(el => { el.value = P[el.dataset.p]; });
+}
+syncParamInputs();
+document.querySelectorAll('[data-p]').forEach(el => {
+  el.addEventListener('change', () => { const v = parseFloat(el.value); if (isFinite(v)) P[el.dataset.p] = v; });
+});
+$('scenario').addEventListener('change', () => { startOver(); $('scenario').blur(); });
+$('btnReset').onclick = () => startOver();
+$('btnRuns').onclick = () => LIST.open ? closeList() : openList();
+$('btnDesign').onclick = () => toggleDesign();
+$('dmExit').onclick = () => exitDesign();
+$('dmFly').onclick = () => flyDesign(true);
+$('optRun').onclick = () => autoSearch();
+$('optNewton').onclick = () => newtonOnDesign();
+$('optScan').onclick = () => scanDurations();
+
+// ---- checkpoint editor
+let placeCp = null;                  // index of the checkpoint to place with the next canvas click
+const CP_FIELDS = [['x', 'x'], ['y', 'y'], ['r', 'r']];
+function renderCheckpoints() {
+  $('cpSummary').textContent = `Checkpoints (${CHECKPOINTS.length})`;
+  const num = (i, k, v) => `<input type="number" data-i="${i}" data-k="${k}" value="${v}" step="1">`;
+  $('cpList').innerHTML = CHECKPOINTS.map((c, i) => `<div class="cp">
+    <div class="line"><b>#${i + 1}</b> ${CP_FIELDS.map(([k, l]) => `${l} ${num(i, k, c[k])}`).join(' ')}
+      <button data-place="${i}" title="click in the scene to place it">${placeCp === i ? 'click scene…' : 'place'}</button>
+      <button data-del="${i}" title="delete">✕</button></div>
+    <div class="line">vx ${num(i, 'vxMin', c.vxMin)}…${num(i, 'vxMax', c.vxMax)}</div>
+    <div class="line">vy ${num(i, 'vyMin', c.vyMin)}…${num(i, 'vyMax', c.vyMax)}</div>
+    <div class="line"><label style="margin:0"><input type="checkbox" data-i="${i}" data-k="safe" ${c.safe ? 'checked' : ''}> safe fall ≥</label>
+      ${num(i, 'safeDist', c.safeDist)} m from tower</div></div>`).join('');
+}
+function checkpointsChanged() {
+  persistCheckpoints(); renderCheckpoints();
+  S.cpt = cpTracker();               // re-arm for the current flight
+  if (DM.on) designSimulate();
+}
+$('cpList').addEventListener('change', e => {
+  const i = +e.target.dataset.i, k = e.target.dataset.k;
+  if (k == null) return;
+  CHECKPOINTS[i][k] = k === 'safe' ? e.target.checked : parseFloat(e.target.value) || 0;
+  checkpointsChanged();
+});
+$('cpList').addEventListener('click', e => {
+  if (e.target.dataset.del != null) { CHECKPOINTS.splice(+e.target.dataset.del, 1); placeCp = null; checkpointsChanged(); }
+  if (e.target.dataset.place != null) { placeCp = +e.target.dataset.place; renderCheckpoints(); cv.style.cursor = 'crosshair'; }
+});
+$('cpAdd').onclick = () => { CHECKPOINTS.push(newCheckpoint()); checkpointsChanged(); };
+$('cpAddSafe').onclick = () => { CHECKPOINTS.push(newCheckpoint({ safe: true })); checkpointsChanged(); };
+cv.addEventListener('click', e => {
+  if (placeCp == null) return;
+  const c = CHECKPOINTS[placeCp];
+  c.x = Math.round((e.clientX - VW / 2) / cam.s + cam.x);
+  c.y = Math.round((VH / 2 - e.clientY) / cam.s + cam.y);
+  placeCp = null; cv.style.cursor = ''; checkpointsChanged();
+});
+renderCheckpoints();
+$('dmDur').addEventListener('change', () => {
+  DM.duration = Math.max(2, Math.min(120, parseFloat($('dmDur').value) || DM.duration));
+  $('dmDur').value = DM.duration; designSimulate();
+});
+$('dmLevel').addEventListener('input', () => { setLevel(parseInt($('dmLevel').value)); $('dmLevel').value = DM.level; });
+$('dmThr').addEventListener('input', () => {
+  const v = $('dmThr').value / 1000;
+  DM.segs[DM.sel].thr = v < P.minThr / 2 ? 0 : v; designSimulate();
+});
+$('dmGim').addEventListener('input', () => { DM.segs[DM.sel].gim = $('dmGim').value / 1000; designSimulate(); });
+$('tl').addEventListener('pointerdown', tlSelect);
+$('btnPause').onclick = () => togglePause();
+$('btnCsv').onclick = () => {
+  const head = 't,x,y,vx,vy,theta,omega,T,delta,m,T_cmd,delta_cmd';
+  const blob = new Blob([head + '\n' + S.history.map(r => r.join(',')).join('\n')], { type: 'text/csv' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = `booster_run_${Date.now()}.csv`; a.click();
+};
+$('libInfo').textContent = HAS_NUMERIC
+  ? 'integrator: numeric.dopri (RK45), h = 1/60 s ZOH'
+  : 'numeric.js not loaded — fallback RK4';
+addEventListener('gamepadconnected', e => { input.source = 'gamepad'; });
+
+let last = performance.now(), frame = 0;
+function loop(now) {
+  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  pollInput(dt);
+  if (!S.paused && !S.outcome && !LIST.open && !DM.on) {
+    S.acc += dt * parseFloat($('timeScale').value);
+    let n = 0;
+    while (S.acc >= H && n++ < 16 && !S.outcome) { step(); S.acc -= H; }
+    if (frame % 4 === 0) S.trail.push([S.y[0], S.y[1]]);
+    if (frame % 10 === 0) predict();
+    if (S.engineOn && now - lastRumble > 250) {
+      rumble(260, 0, 0.12 * S.y[6] / D.Tmax); lastRumble = now;
+    }
+  }
+  if (S.outcome && !LIST.open && !DM.on) scrub(dt);
+  // every frame, also while paused, so stick changes show up immediately
+  if (!S.outcome && !LIST.open && !DM.on && $('showCtl').checked) predictControlled();
+  if (DM.on) {
+    drawTimeline();
+    // the full-width design panel: settings (scrollable) must end above it
+    $('settings').style.maxHeight = Math.max(120, VH - $('design').offsetHeight - 46 - 24) + 'px';
+  }
+  updateCamera(dt);
+  draw();
+  updateHud();
+  frame++;
+  requestAnimationFrame(loop);
+}
+
+resize();
+restoreState();
+reset();
+loadDesign();
+if (DM.on) enterDesign();
+requestAnimationFrame(loop);
+
+// exposed for console experiments / later research tooling
+window.booster = { P, get D() { return D; }, dynamics, integrate, rk4, get S() { return S; }, get RUNS() { return RUNS; }, reset, startOver, saveAndReplay, step, input, LIST,
+  openList, closeList, listMove, listActivate, listDelete, predictControlled, takeOver,
+  restartCorrection, toggleEngine, get START() { return START; }, freeFallImpactX, aimVx,
+  simulate, nominalY0, DM, designSimulate, setLevel, enterDesign, exitDesign, flyDesign,
+  autoSearch, searchCost, OPT, catchState, runFuel, newtonPolish, newtonOnDesign, scanDurations, freeFallTime, mitmStarts, newtonRun,
+  get endOffset() { return END_OFFSET; }, set endOffset(v) { END_OFFSET = v; } };
+</script>
+</body>
+</html>
